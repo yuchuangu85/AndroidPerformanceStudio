@@ -612,7 +612,14 @@ pub(in crate::trace) struct CaptureDevice {
 struct DataSource {
     name: &'static str,
     config: String,
+    target_buffer: Option<u32>,
 }
+
+// Full capture puts high-rate ftrace data in the primary ring buffer. Keep
+// process/package descriptors in a small non-overwriting buffer so their
+// one-time metadata remains available to Trace Processor.
+const PROCESS_METADATA_BUFFER: u32 = 1;
+const PROCESS_METADATA_BUFFER_SIZE_KB: u32 = 2_048;
 
 const SYS_STATS_PROBES: [Probe; 4] = [
     Probe::CpuUsage,
@@ -712,9 +719,11 @@ fn build_config_text(config: &CaptureConfig) -> String {
         .iter()
         .any(|probe| PROCESS_STATS_PROBES.contains(probe))
     {
-        data_sources.push(process_stats_data_source(
-            probes.contains(&Probe::ProcessStats),
-        ));
+        let mut process_stats = process_stats_data_source(probes.contains(&Probe::ProcessStats));
+        if full_capture {
+            process_stats.target_buffer = Some(PROCESS_METADATA_BUFFER);
+        }
+        data_sources.push(process_stats);
     }
     let target = config
         .target_package
@@ -724,6 +733,7 @@ fn build_config_text(config: &CaptureConfig) -> String {
     data_sources.push(DataSource {
         name: "android.packages_list",
         config: String::new(),
+        target_buffer: (full_capture).then_some(PROCESS_METADATA_BUFFER),
     });
 
     compose_config(
@@ -746,6 +756,15 @@ fn compose_config(
     text.push_str(&format!("  size_kb: {buffer_size_kb}\n"));
     text.push_str("  fill_policy: RING_BUFFER\n");
     text.push_str("}\n");
+    if data_sources
+        .iter()
+        .any(|source| source.target_buffer == Some(PROCESS_METADATA_BUFFER))
+    {
+        text.push_str("buffers: {\n");
+        text.push_str(&format!("  size_kb: {PROCESS_METADATA_BUFFER_SIZE_KB}\n"));
+        text.push_str("  fill_policy: DISCARD\n");
+        text.push_str("}\n");
+    }
     text.push_str(&format!("duration_ms: {duration_ms}\n"));
     if let Some(flush) = flush_period_ms {
         text.push_str(&format!("flush_period_ms: {flush}\n"));
@@ -753,6 +772,9 @@ fn compose_config(
     for source in data_sources {
         text.push_str("data_sources: {\n  config {\n");
         text.push_str(&format!("    name: \"{}\"\n", source.name));
+        if let Some(target_buffer) = source.target_buffer {
+            text.push_str(&format!("    target_buffer: {target_buffer}\n"));
+        }
         for line in source.config.lines() {
             text.push_str("    ");
             text.push_str(line);
@@ -785,7 +807,11 @@ fn push_direct_data_sources(
         config: String,
     ) {
         if probes.contains(&probe) {
-            data_sources.push(DataSource { name, config });
+            data_sources.push(DataSource {
+                name,
+                config,
+                target_buffer: None,
+            });
         }
     }
     add_if(
@@ -881,6 +907,7 @@ fn ftrace_data_source(
     DataSource {
         name: "linux.ftrace",
         config,
+        target_buffer: None,
     }
 }
 
@@ -895,6 +922,7 @@ fn process_stats_data_source(poll_memory: bool) -> DataSource {
     DataSource {
         name: "linux.process_stats",
         config,
+        target_buffer: None,
     }
 }
 
@@ -916,6 +944,7 @@ fn system_stats_data_source(probes: &BTreeSet<Probe>) -> DataSource {
     DataSource {
         name: "linux.sys_stats",
         config,
+        target_buffer: None,
     }
 }
 
@@ -926,6 +955,7 @@ fn heap_profile_data_source(target_package: &str) -> DataSource {
             "heapprofd_config {{\n  sampling_interval_bytes: 4096\n  process_cmdline: \"{}\"\n}}\n",
             escape_proto_string(target_package)
         ),
+        target_buffer: None,
     }
 }
 
@@ -936,6 +966,7 @@ fn java_heap_dump_data_source(target_package: &str) -> DataSource {
             "java_hprof_config {{\n  process_cmdline: \"{}\"\n}}\n",
             escape_proto_string(target_package)
         ),
+        target_buffer: None,
     }
 }
 
@@ -953,6 +984,7 @@ fn perf_sampling_data_source(target_package: Option<&str>) -> DataSource {
     DataSource {
         name: "linux.perf",
         config,
+        target_buffer: None,
     }
 }
 
@@ -4762,6 +4794,23 @@ fi
     }
 
     #[::core::prelude::v1::test]
+    fn full_capture_isolates_process_and_package_metadata_buffer() {
+        let mut capture = Capture::new(None);
+        capture.apply_template(CaptureTemplate::FullCapture, BTreeSet::new());
+        assert!(capture.apply_capabilities(0, full_capabilities(&[])));
+        let text = build_config_text(&selected_config(&capture, Some("com.example.app")));
+
+        assert_eq!(text.matches("buffers: {").count(), 2);
+        assert!(text.contains("size_kb: 2048\n  fill_policy: DISCARD"));
+        assert!(text.contains("name: \"linux.process_stats\"\n    target_buffer: 1\n"));
+        assert!(text.contains("name: \"android.packages_list\"\n    target_buffer: 1\n"));
+
+        let system_text = build_config_text(&CaptureConfig::new(CaptureTemplate::SystemOverview));
+        assert_eq!(system_text.matches("buffers: {").count(), 1);
+        assert!(!system_text.contains("target_buffer: 1"));
+    }
+
+    #[::core::prelude::v1::test]
     fn full_capture_selects_categories_on_selection_and_each_new_snapshot() {
         let mut capture = Capture::new(None);
         assert!(capture.apply_capabilities(0, full_capabilities(&["gfx", "view"])));
@@ -5321,6 +5370,7 @@ fi
         let data_sources = vec![DataSource {
             name: "track_event",
             config: String::new(),
+            target_buffer: None,
         }];
         let text = compose_config(1_500, 4_096, &data_sources, Some(5_000));
         assert_eq!(
