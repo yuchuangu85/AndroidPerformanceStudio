@@ -13,6 +13,8 @@ Trace Analyzer 负责 Perfetto trace 的采集、导入、固定版本 Trace Pro
 ## 功能点
 
 - 采集模板：System Overview、App Performance、Graphics Pipeline、Input Latency、Memory Profile、Custom。
+- Custom 内置配置不再包含 `android.java_hprof` 或定时 Java Heap Graph/smaps dump；Java 堆转到 Memory Profiler 采集。Native `android.heapprofd` 采样保持原有配置，手动导入或编辑的 TraceConfig 仍按原文执行。
+- 未修改的旧版内置 Custom 草稿在加载时采用新默认值；用户改过的草稿不会被覆盖，磁盘草稿只在显式保存或开始采集时更新。
 - 导入 `.pftrace`、`.perfetto-trace` 等本地文件；输入有大小、路径和工具资源边界。
 - 固定 Trace Processor `v59.1`，优先 warm native session；不可用时降级为有界单次查询并显示状态。
 - 诊断 CPU scheduling、run queue、sched_waking、wakeup latency、CPU contention、线程状态和频率。

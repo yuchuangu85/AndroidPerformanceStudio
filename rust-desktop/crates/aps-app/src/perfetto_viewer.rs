@@ -173,8 +173,9 @@ fn validated_trace(path: &Path) -> Result<PathBuf, String> {
 
 fn viewer_url(port: u16, id: u64, timestamp_nanos: Option<i64>) -> String {
     // The fragment holds a percent-encoded loopback URL, not a local path.
-    let mut url =
-        format!("{OFFICIAL_ORIGIN}/#!/?url=http%3A%2F%2F127.0.0.1%3A{port}%2Ftrace%2F{id}.pftrace");
+    let mut url = format!(
+        "{OFFICIAL_ORIGIN}/#!/viewer?url=http%3A%2F%2F127.0.0.1%3A{port}%2Ftrace%2F{id}.pftrace"
+    );
     if let Some(timestamp) = timestamp_nanos {
         let start = timestamp.saturating_sub(TIMESTAMP_WINDOW_NANOS).max(0);
         let end = timestamp.saturating_add(TIMESTAMP_WINDOW_NANOS);
@@ -418,7 +419,7 @@ mod tests {
         assert_eq!(
             url,
             format!(
-                "https://ui.perfetto.dev/#!/?url=http%3A%2F%2F127.0.0.1%3A{port}%2Ftrace%2F{id}.pftrace{tail}"
+                "https://ui.perfetto.dev/#!/viewer?url=http%3A%2F%2F127.0.0.1%3A{port}%2Ftrace%2F{id}.pftrace{tail}"
             )
         );
         (port, format!("/trace/{id}.pftrace"))

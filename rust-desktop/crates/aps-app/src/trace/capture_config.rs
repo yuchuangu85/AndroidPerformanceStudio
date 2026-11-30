@@ -18,6 +18,23 @@ const MAX_CONFIG_BYTES: usize = 1024 * 1024;
 const MAX_TOKENS: usize = 65_536;
 const MAX_DEPTH: usize = 64;
 const DRAFT_NAME: &str = "capture-config.pbtxt";
+const LEGACY_JAVA_HPROF_BLOCK: &str = r#"# Repeated Java heap graphs / smaps can pause and expose selected processes.
+data_sources {
+    config {
+        name: "android.java_hprof"
+        java_hprof_config {
+            process_cmdline: "system_server"
+            process_cmdline: "com.android.systemui"
+            process_cmdline: "com.tcl.android.launcher"
+            dump_smaps: true
+            continuous_dump_config {
+                dump_phase_ms: 1000
+                dump_interval_ms: 1000
+            }
+        }
+    }
+}
+"#;
 
 #[derive(Clone, Debug, Default)]
 pub(in crate::trace) struct PreflightReport {
@@ -39,6 +56,17 @@ impl PreflightReport {
 
 pub(in crate::trace) fn default_text() -> &'static str {
     include_str!("../../assets/perfetto/default-capture.pbtxt")
+}
+
+/// Migrate only the previously bundled default; never strip a source from a
+/// user-edited config or rewrite the stored draft implicitly during loading.
+pub(in crate::trace) fn migrate_legacy_default(text: String) -> String {
+    let stripped = text.replacen(LEGACY_JAVA_HPROF_BLOCK, "", 1);
+    if stripped != text && stripped == default_text() {
+        default_text().to_owned()
+    } else {
+        text
+    }
 }
 
 /// Import text without normalizing it. Invalid drafts remain editable; callers
@@ -1038,7 +1066,6 @@ mod tests {
                 "android.surfaceflinger.frametimeline",
                 "linux.sys_stats",
                 "android.heapprofd",
-                "android.java_hprof",
                 "linux.ftrace",
             ])
             .into_iter()
@@ -1050,6 +1077,32 @@ mod tests {
         assert!(has(&result.warnings, "block_client"));
         assert!(!has(&result.warnings, "unused"));
         assert!(default_text().contains("process_cmdline: \"com.tcl.android.launcher\""));
+        assert!(!default_text().contains("android.java_hprof"));
+        assert!(!default_text().contains("java_hprof_config"));
+    }
+
+    #[test]
+    fn migrates_only_the_legacy_bundled_default() {
+        let legacy = default_text().replace(
+            "# Broad atrace app/category scope",
+            &format!("{LEGACY_JAVA_HPROF_BLOCK}# Broad atrace app/category scope"),
+        );
+        assert_eq!(migrate_legacy_default(legacy.clone()), default_text());
+        assert_eq!(
+            migrate_legacy_default(default_text().to_owned()),
+            default_text()
+        );
+        let edited = format!("{legacy}\n# user edit\n");
+        assert_eq!(migrate_legacy_default(edited.clone()), edited);
+
+        let temp = TempWorkspace::create(&std::env::temp_dir()).unwrap();
+        save_draft(temp.path(), &legacy).unwrap();
+        let loaded = load_draft(temp.path()).unwrap().unwrap();
+        assert_eq!(migrate_legacy_default(loaded), default_text());
+        assert_eq!(
+            fs::read_to_string(temp.path().join(DRAFT_NAME)).unwrap(),
+            legacy
+        );
     }
 
     #[test]

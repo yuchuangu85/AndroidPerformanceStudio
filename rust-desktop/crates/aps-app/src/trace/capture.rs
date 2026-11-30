@@ -2272,7 +2272,7 @@ impl Capture {
     pub(in crate::trace) fn new(data_dir: Option<PathBuf>) -> Self {
         let (config_draft, config_notice) = match data_dir.as_deref() {
             Some(directory) => match super::capture_config::load_draft(directory) {
-                Ok(Some(text)) => (text, None),
+                Ok(Some(text)) => (super::capture_config::migrate_legacy_default(text), None),
                 Ok(None) => (super::capture_config::default_text().to_owned(), None),
                 Err(error) => (
                     super::capture_config::default_text().to_owned(),
@@ -5301,6 +5301,14 @@ fi
     fn custom_template_is_passed_through_unchanged() {
         let text = "buffers { size_kb: 1024 }\nduration_ms: 1000";
         assert_eq!(build_config_text(&custom(text)), text);
+    }
+
+    #[::core::prelude::v1::test]
+    fn custom_default_keeps_native_sampling_but_excludes_java_heap_graph() {
+        let text = crate::trace::capture_config::default_text();
+        assert!(text.contains("name: \"android.heapprofd\""));
+        assert!(!text.contains("name: \"android.java_hprof\""));
+        assert!(!text.contains("java_hprof_config"));
     }
 
     #[::core::prelude::v1::test]

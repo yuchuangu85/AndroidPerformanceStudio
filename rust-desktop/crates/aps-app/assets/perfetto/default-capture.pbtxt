@@ -136,22 +136,6 @@ data_sources {
         }
     }
 }
-# Repeated Java heap graphs / smaps can pause and expose selected processes.
-data_sources {
-    config {
-        name: "android.java_hprof"
-        java_hprof_config {
-            process_cmdline: "system_server"
-            process_cmdline: "com.android.systemui"
-            process_cmdline: "com.tcl.android.launcher"
-            dump_smaps: true
-            continuous_dump_config {
-                dump_phase_ms: 1000
-                dump_interval_ms: 1000
-            }
-        }
-    }
-}
 # Broad atrace app/category scope increases volume; it does not ensure coverage.
 data_sources: {
     config {
