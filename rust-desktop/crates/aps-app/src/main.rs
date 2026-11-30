@@ -184,6 +184,50 @@ fn linux_window_icon() -> Option<std::sync::Arc<image::RgbaImage>> {
         .map(|image| std::sync::Arc::new(image.into_rgba8()))
 }
 
+fn open_studio_window(
+    settings: Settings,
+    settings_path: Option<PathBuf>,
+    notice: Option<String>,
+    cx: &mut App,
+) -> Result<(AnyWindowHandle, Entity<Studio>)> {
+    // Debug-only native screenshot harness: allows capturing the page at a
+    // Compose reference size. Release builds always use the product size.
+    #[cfg(debug_assertions)]
+    let (window_width, window_height) = std::env::var("APS_WINDOW_SIZE")
+        .ok()
+        .and_then(|value| {
+            let (width, height) = value.split_once('x')?;
+            Some((width.parse::<f32>().ok()?, height.parse::<f32>().ok()?))
+        })
+        .unwrap_or((1320., 860.));
+    #[cfg(not(debug_assertions))]
+    let (window_width, window_height) = (1320., 860.);
+    let bounds = Bounds::centered(None, size(px(window_width), px(window_height)), cx);
+    open_window(
+        WindowOptions {
+            window_bounds: Some(WindowBounds::Windowed(bounds)),
+            window_min_size: Some(size(px(900.), px(600.))),
+            app_id: Some("com.androidperformancestudio.rust".into()),
+            #[cfg(target_os = "linux")]
+            icon: linux_window_icon(),
+            ..TitleBar::window_options()
+        },
+        cx,
+        |window, cx| {
+            apply_theme_with_appearance(&settings, window.appearance(), cx);
+            window
+                .observe_window_appearance(|window, cx| {
+                    let settings = cx.global::<AppliedSettings>().0;
+                    if settings.theme == StudioTheme::System {
+                        apply_theme_with_appearance(&settings, window.appearance(), cx);
+                    }
+                })
+                .detach();
+            cx.new(|cx| Studio::new(settings, settings_path, notice, window, cx))
+        },
+    )
+}
+
 fn main() {
     #[cfg(target_os = "macos")]
     set_macos_process_name();
@@ -207,9 +251,9 @@ fn main() {
     // GPUI's default HTTP client is a null implementation; the AI runtime needs
     // real transport for model discovery and provider requests. Request bodies
     // are staged under the Rust-owned data directory, never the settings file.
-    let http_body_root = path
+    let settings_path = path.ok();
+    let http_body_root = settings_path
         .as_ref()
-        .ok()
         .and_then(|settings| settings.parent())
         .map(std::path::Path::to_path_buf)
         .unwrap_or_else(std::env::temp_dir);
@@ -217,6 +261,30 @@ fn main() {
     let application = application()
         .with_assets(assets::Assets)
         .with_http_client(http_client);
+    // macOS keeps the process and application menu alive after the last
+    // window is closed. Recreate the main window when the user clicks the
+    // Dock icon, instead of leaving only the menu bar visible.
+    let reopen_settings_path = settings_path.clone();
+    let reopen_notice = notice.clone();
+    application.on_reopen(move |cx| {
+        if cx.windows().is_empty() {
+            // Settings can change while the window is open. Use the latest
+            // process-wide snapshot instead of the startup value captured by
+            // the application delegate.
+            let settings = cx.global::<AppliedSettings>().0;
+            match open_studio_window(
+                settings,
+                reopen_settings_path.clone(),
+                reopen_notice.clone(),
+                cx,
+            ) {
+                Ok(_) => cx.activate(true),
+                Err(error) => eprintln!("Unable to reopen GPUI window: {error}"),
+            }
+        } else {
+            cx.activate(true);
+        }
+    });
     application.run(move |cx| {
         init(cx);
         #[cfg(target_os = "macos")]
@@ -344,42 +412,7 @@ fn main() {
         })
         .collect();
         cx.bind_keys(bindings);
-        // Debug-only native screenshot harness: allows capturing the page at a
-        // Compose reference size. Release builds always use the product size.
-        #[cfg(debug_assertions)]
-        let (window_width, window_height) = std::env::var("APS_WINDOW_SIZE")
-            .ok()
-            .and_then(|value| {
-                let (width, height) = value.split_once('x')?;
-                Some((width.parse::<f32>().ok()?, height.parse::<f32>().ok()?))
-            })
-            .unwrap_or((1320., 860.));
-        #[cfg(not(debug_assertions))]
-        let (window_width, window_height) = (1320., 860.);
-        let bounds = Bounds::centered(None, size(px(window_width), px(window_height)), cx);
-        let result = open_window(
-            WindowOptions {
-                window_bounds: Some(WindowBounds::Windowed(bounds)),
-                window_min_size: Some(size(px(900.), px(600.))),
-                app_id: Some("com.androidperformancestudio.rust".into()),
-                #[cfg(target_os = "linux")]
-                icon: linux_window_icon(),
-                ..TitleBar::window_options()
-            },
-            cx,
-            |window, cx| {
-                apply_theme_with_appearance(&settings, window.appearance(), cx);
-                window
-                    .observe_window_appearance(|window, cx| {
-                        let settings = cx.global::<AppliedSettings>().0;
-                        if settings.theme == StudioTheme::System {
-                            apply_theme_with_appearance(&settings, window.appearance(), cx);
-                        }
-                    })
-                    .detach();
-                cx.new(|cx| Studio::new(settings, path.ok(), notice, window, cx))
-            },
-        );
+        let result = open_studio_window(settings, settings_path, notice, cx);
         match result {
             Ok(_) => cx.activate(true),
             Err(error) => {
@@ -388,6 +421,44 @@ fn main() {
             }
         }
     });
+}
+
+#[cfg(test)]
+mod window_lifecycle_tests {
+    fn application_source() -> &'static str {
+        include_str!("main.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap()
+    }
+
+    #[::core::prelude::v1::test]
+    fn dock_reopen_is_registered_before_run_and_reuses_the_startup_window_builder() {
+        let source = application_source();
+        let reopen = source.find("application.on_reopen(").unwrap();
+        let run = source.find("application.run(").unwrap();
+        assert!(reopen < run);
+        assert!(source[reopen..run].contains("open_studio_window("));
+        assert!(source[run..].contains("open_studio_window(settings, settings_path, notice, cx)"));
+    }
+
+    #[::core::prelude::v1::test]
+    fn dock_reopen_only_creates_a_missing_window_with_the_latest_settings() {
+        let source = application_source();
+        let reopen = source
+            .split("application.on_reopen(")
+            .nth(1)
+            .unwrap()
+            .split("application.run(")
+            .next()
+            .unwrap();
+        let guard = reopen.find("if cx.windows().is_empty()").unwrap();
+        let settings = reopen.find("cx.global::<AppliedSettings>().0").unwrap();
+        let open = reopen.find("open_studio_window(").unwrap();
+        assert!(guard < settings && settings < open);
+        assert!(reopen.contains("cx.activate(true)"));
+        assert!(!reopen.contains("cx.quit()"));
+    }
 }
 
 #[cfg(test)]
