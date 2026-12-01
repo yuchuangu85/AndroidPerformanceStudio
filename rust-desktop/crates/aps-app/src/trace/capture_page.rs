@@ -406,8 +406,10 @@ fn probe_option(
             (probe.requires_target_package() && snapshot.target_package_blank)
                 .then_some(ProbeBlocker::TargetPackage)
         });
-    let disabled = snapshot.active || blocker.is_some();
-    let checked = snapshot.probes.contains(&probe) && blocker.is_none();
+    let required =
+        probe == Probe::ProcessThreadAssociation && snapshot.template.requires_process_identity();
+    let disabled = snapshot.active || blocker.is_some() || required;
+    let checked = (required || snapshot.probes.contains(&probe)) && blocker.is_none();
     let colors = snapshot.colors;
     let entity = entity.clone();
     let mut label = div()

@@ -286,8 +286,14 @@ fn catalog_matches_the_compose_oracle_source() {
             expected.id
         );
         let actual_columns: Vec<&str> = actual.columns.to_vec();
-        assert_eq!(expected.columns, actual_columns, "{} columns", expected.id);
-        assert_eq!(expected.sql, actual.sql, "{} sql", expected.id);
+        if matches!(actual.id, "frame_jank" | "input_latency") {
+            let (extra, original) = actual_columns.split_last().expect("columns");
+            assert_eq!(*extra, "package_name", "{} package column", actual.id);
+            assert_eq!(expected.columns, original, "{} original columns", actual.id);
+        } else {
+            assert_eq!(expected.columns, actual_columns, "{} columns", expected.id);
+            assert_eq!(expected.sql, actual.sql, "{} sql", expected.id);
+        }
     }
 
     let Some(presets) = read_oracle("PerfettoDiagnosticPresets.kt") else {

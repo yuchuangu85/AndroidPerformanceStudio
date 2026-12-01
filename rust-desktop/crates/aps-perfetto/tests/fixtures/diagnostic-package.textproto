@@ -1,0 +1,49 @@
+# Convert with pinned Trace Processor: util text_to_binary <input> <output>.
+packet { process_tree {
+  processes { pid:30 uid:110004 cmdline:"com.example.render:worker" }
+  processes { pid:40 uid:10005 cmdline:"shared:worker" }
+  processes { pid:50 cmdline:"unknown:worker" }
+  threads { tid:30 tgid:30 name:"main" }
+  threads { tid:31 tgid:30 name:"RenderThread" }
+  threads { tid:40 tgid:40 name:"main" }
+  threads { tid:41 tgid:40 name:"RenderThread" }
+  threads { tid:50 tgid:50 name:"main" }
+  threads { tid:51 tgid:50 name:"RenderThread" }
+} }
+packet { packages_list {
+  packages { name:"com.example.render" uid:10004 }
+  packages { name:"com.example.shared.one" uid:10005 }
+  packages { name:"com.example.shared.two" uid:10005 }
+} }
+packet { timestamp:100 [com.android.internal.FrameworksNativeTracePacket.frame_timeline_event] { expected_surface_frame_start { cookie:30 token:30 display_frame_token:30 pid:30 layer_name:"App" } } }
+packet { timestamp:100 [com.android.internal.FrameworksNativeTracePacket.frame_timeline_event] { actual_surface_frame_start { cookie:31 token:30 display_frame_token:30 pid:30 layer_name:"App" } } }
+packet { timestamp:120 [com.android.internal.FrameworksNativeTracePacket.frame_timeline_event] { frame_end { cookie:30 } } }
+packet { timestamp:130 [com.android.internal.FrameworksNativeTracePacket.frame_timeline_event] { frame_end { cookie:31 } } }
+packet { timestamp:200 [com.android.internal.FrameworksNativeTracePacket.frame_timeline_event] { expected_surface_frame_start { cookie:40 token:40 display_frame_token:40 pid:40 layer_name:"App" } } }
+packet { timestamp:200 [com.android.internal.FrameworksNativeTracePacket.frame_timeline_event] { actual_surface_frame_start { cookie:41 token:40 display_frame_token:40 pid:40 layer_name:"App" } } }
+packet { timestamp:220 [com.android.internal.FrameworksNativeTracePacket.frame_timeline_event] { frame_end { cookie:40 } } }
+packet { timestamp:230 [com.android.internal.FrameworksNativeTracePacket.frame_timeline_event] { frame_end { cookie:41 } } }
+packet { timestamp:300 [com.android.internal.FrameworksNativeTracePacket.frame_timeline_event] { expected_surface_frame_start { cookie:50 token:50 display_frame_token:50 pid:50 layer_name:"App" } } }
+packet { timestamp:300 [com.android.internal.FrameworksNativeTracePacket.frame_timeline_event] { actual_surface_frame_start { cookie:51 token:50 display_frame_token:50 pid:50 layer_name:"App" } } }
+packet { timestamp:320 [com.android.internal.FrameworksNativeTracePacket.frame_timeline_event] { frame_end { cookie:50 } } }
+packet { timestamp:330 [com.android.internal.FrameworksNativeTracePacket.frame_timeline_event] { frame_end { cookie:51 } } }
+packet { ftrace_events { cpu:0
+  event { timestamp:101 pid:30 print { buf:"B|30|Choreographer#doFrame 30" } }
+  event { timestamp:102 pid:30 print { buf:"B|30|deliverInputEvent" } }
+  event { timestamp:103 pid:30 print { buf:"E|30" } }
+  event { timestamp:107 pid:30 print { buf:"E|30" } }
+  event { timestamp:108 pid:31 print { buf:"B|30|DrawFrame 30" } }
+  event { timestamp:123 pid:31 print { buf:"E|31" } }
+  event { timestamp:201 pid:40 print { buf:"B|40|Choreographer#doFrame 40" } }
+  event { timestamp:202 pid:40 print { buf:"B|40|deliverInputEvent" } }
+  event { timestamp:203 pid:40 print { buf:"E|40" } }
+  event { timestamp:207 pid:40 print { buf:"E|40" } }
+  event { timestamp:208 pid:41 print { buf:"B|40|DrawFrame 40" } }
+  event { timestamp:223 pid:41 print { buf:"E|41" } }
+  event { timestamp:301 pid:50 print { buf:"B|50|Choreographer#doFrame 50" } }
+  event { timestamp:302 pid:50 print { buf:"B|50|deliverInputEvent" } }
+  event { timestamp:303 pid:50 print { buf:"E|50" } }
+  event { timestamp:307 pid:50 print { buf:"E|50" } }
+  event { timestamp:308 pid:51 print { buf:"B|50|DrawFrame 50" } }
+  event { timestamp:323 pid:51 print { buf:"E|51" } }
+} }

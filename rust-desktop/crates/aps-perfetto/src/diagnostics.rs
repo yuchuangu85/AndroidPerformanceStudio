@@ -2,9 +2,9 @@
 //!
 //! The catalog is a direct port of
 //! desktop-viewer/perfetto-viewer/perfetto-analysis/.../PerfettoDiagnostics.kt
-//! and PerfettoDiagnosticPresets.kt. Every id, title, description, category,
-//! declared column list/order and SQL body is identical to the Compose oracle;
-//! only Rust syntax differs. SQL is fixed by this module: user input never
+//! and PerfettoDiagnosticPresets.kt. Frame jank and input latency additionally
+//! expose package attribution, separate from the unchanged process labels and
+//! metrics. SQL is fixed by this module: user input never
 //! reaches it (slice search builds its SQL in crate::search with escaping).
 
 use std::fmt;
@@ -605,6 +605,7 @@ LIMIT 100"#,
             "avg_dur_ms",
             "max_dur_ms",
             "max_overrun_ms",
+            "package_name",
         ],
         sql: r#"INCLUDE PERFETTO MODULE android.frames.per_frame_metrics;
 INCLUDE PERFETTO MODULE android.frames.timeline;
@@ -614,12 +615,19 @@ SELECT COALESCE(process.name, 'unknown') AS process_name,
        SUM(CASE WHEN stats.was_jank THEN 1 ELSE 0 END) AS janky_frames,
        ROUND(AVG(frames.dur) / 1e6, 3) AS avg_dur_ms,
        ROUND(MAX(frames.dur) / 1e6, 3) AS max_dur_ms,
-       ROUND(MAX(stats.overrun) / 1e6, 3) AS max_overrun_ms
+       ROUND(MAX(stats.overrun) / 1e6, 3) AS max_overrun_ms,
+       packages.package_name AS package_name
 FROM android_frame_stats AS stats
 JOIN android_frames AS frames ON frames.frame_id = stats.frame_id
 LEFT JOIN thread ON thread.utid = frames.ui_thread_utid
 LEFT JOIN process ON process.upid = thread.upid
-GROUP BY process.upid, process.name
+LEFT JOIN (
+    SELECT uid, MIN(package_name) AS package_name
+    FROM package_list
+    GROUP BY uid
+    HAVING COUNT(DISTINCT package_name) = 1
+) AS packages ON packages.uid = process.android_appid
+GROUP BY process.upid, process.name, packages.package_name
 ORDER BY janky_frames DESC
 LIMIT 20"#,
     },
@@ -1053,17 +1061,30 @@ LIMIT 20"#,
         category: DiagnosticCategory::Input,
         title: "Input Event Latency",
         description: "Input dispatch to app response time",
-        columns: &["process_name", "event_count", "avg_dur_ms", "max_dur_ms"],
+        columns: &[
+            "process_name",
+            "event_count",
+            "avg_dur_ms",
+            "max_dur_ms",
+            "package_name",
+        ],
         sql: r#"SELECT COALESCE(process.name, 'unknown') AS process_name,
        COUNT(*) AS event_count,
        ROUND(AVG(IIF(slice.dur = -1, trace_end() - slice.ts, slice.dur)) / 1e6, 3) AS avg_dur_ms,
-       ROUND(MAX(IIF(slice.dur = -1, trace_end() - slice.ts, slice.dur)) / 1e6, 3) AS max_dur_ms
+       ROUND(MAX(IIF(slice.dur = -1, trace_end() - slice.ts, slice.dur)) / 1e6, 3) AS max_dur_ms,
+       packages.package_name AS package_name
 FROM slice AS slice
 JOIN thread_track ON thread_track.id = slice.track_id
 JOIN thread ON thread.utid = thread_track.utid
 LEFT JOIN process ON process.upid = thread.upid
+LEFT JOIN (
+    SELECT uid, MIN(package_name) AS package_name
+    FROM package_list
+    GROUP BY uid
+    HAVING COUNT(DISTINCT package_name) = 1
+) AS packages ON packages.uid = process.android_appid
 WHERE LOWER(slice.name) GLOB '*input*'
-GROUP BY process.upid, process.name
+GROUP BY process.upid, process.name, packages.package_name
 ORDER BY event_count DESC
 LIMIT 20"#,
     },

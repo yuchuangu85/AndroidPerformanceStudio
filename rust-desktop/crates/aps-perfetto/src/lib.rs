@@ -20,6 +20,8 @@ use std::sync::atomic::{AtomicU64, Ordering};
 use std::sync::{Mutex, MutexGuard};
 use std::time::{Duration, Instant, SystemTime};
 
+#[cfg(windows)]
+mod batch;
 mod csv;
 pub mod diagnostics;
 pub mod findings;
@@ -400,6 +402,41 @@ struct RawTable {
     rows: Vec<Vec<String>>,
 }
 
+impl RawTable {
+    fn into_diagnostic(self, query: &DiagnosticQuery) -> DiagnosticResult {
+        let Self {
+            columns,
+            rows: raw_rows,
+        } = self;
+        let mut truncated = raw_rows.len() >= MAX_DIAGNOSTIC_ROWS;
+        let mut rows = Vec::with_capacity(raw_rows.len().min(MAX_DIAGNOSTIC_ROWS));
+        let mut cells_truncated = false;
+        for row in raw_rows.into_iter().take(MAX_DIAGNOSTIC_ROWS) {
+            let row = row
+                .into_iter()
+                .map(|cell| {
+                    if cell == "[NULL]" {
+                        None
+                    } else {
+                        let (value, cut) = clamp_cell(cell);
+                        cells_truncated |= cut;
+                        Some(value)
+                    }
+                })
+                .collect();
+            rows.push(row);
+        }
+        truncated |= cells_truncated;
+        DiagnosticResult {
+            query_id: query.id,
+            schema_version: PINNED_VERSION,
+            columns,
+            rows,
+            truncated,
+        }
+    }
+}
+
 impl TraceSession {
     /// Opens the selected trace and starts one warm server. If daemonization is
     /// unavailable the trace is verified through the one-shot path and the
@@ -530,36 +567,8 @@ impl TraceSession {
         cancel: &CancellationToken,
     ) -> Result<DiagnosticResult, PerfettoError> {
         self.prepare(cancel)?;
-        let RawTable {
-            columns,
-            rows: raw_rows,
-        } = self.run_sql(query.sql, query.columns, MAX_DIAGNOSTIC_ROWS, cancel)?;
-        let mut truncated = raw_rows.len() >= MAX_DIAGNOSTIC_ROWS;
-        let mut rows = Vec::with_capacity(raw_rows.len().min(MAX_DIAGNOSTIC_ROWS));
-        let mut cells_truncated = false;
-        for row in raw_rows.into_iter().take(MAX_DIAGNOSTIC_ROWS) {
-            let row = row
-                .into_iter()
-                .map(|cell| {
-                    if cell == "[NULL]" {
-                        None
-                    } else {
-                        let (value, cut) = clamp_cell(cell);
-                        cells_truncated |= cut;
-                        Some(value)
-                    }
-                })
-                .collect();
-            rows.push(row);
-        }
-        truncated |= cells_truncated;
-        Ok(DiagnosticResult {
-            query_id: query.id,
-            schema_version: PINNED_VERSION,
-            columns,
-            rows,
-            truncated,
-        })
+        let table = self.run_sql(query.sql, query.columns, MAX_DIAGNOSTIC_ROWS, cancel)?;
+        Ok(table.into_diagnostic(query))
     }
 
     /// Android 12+ FrameTimeline rows for the Frame Analyzer. The fixed SQL and

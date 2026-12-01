@@ -167,6 +167,49 @@ fn pinned_tool_runs_the_whole_catalog_against_the_synthetic_empty_trace() {
 }
 
 #[test]
+fn pinned_diagnostics_distinguish_processes_from_packages_without_duplicating_rows() {
+    let Some((tool, _, tool_path)) = open_session() else {
+        eprintln!("skipping: pinned tool or fixture absent");
+        return;
+    };
+    let temp = aps_platform::TempWorkspace::create(&std::env::temp_dir()).unwrap();
+    let trace = temp.path().join("diagnostic-package.pftrace");
+    let text =
+        Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/fixtures/diagnostic-package.textproto");
+    let conversion = Command::new(tool_path)
+        .args(["util", "text_to_binary"])
+        .arg(text)
+        .arg(&trace)
+        .output()
+        .unwrap();
+    assert!(conversion.status.success(), "{:?}", conversion.stderr);
+    let cancel = CancellationToken::new();
+    let session = TraceSession::open(tool, &trace, &cancel).unwrap();
+    for id in ["frame_jank", "input_latency"] {
+        let query = aps_perfetto::diagnostic_query(id).unwrap();
+        let result = session.diagnostic(query, &cancel).unwrap();
+        assert_eq!(
+            result.columns.last().map(String::as_str),
+            Some("package_name")
+        );
+        assert_eq!(result.rows.len(), 3, "{id}");
+        for (process, package) in [
+            ("com.example.render:worker", Some("com.example.render")),
+            ("shared:worker", None),
+            ("unknown:worker", None),
+        ] {
+            let row = result
+                .rows
+                .iter()
+                .find(|row| row[0].as_deref() == Some(process))
+                .unwrap();
+            assert_eq!(row[1].as_deref(), Some("1"), "{id}: {process}");
+            assert_eq!(row.last().unwrap().as_deref(), package, "{id}: {process}");
+        }
+    }
+}
+
+#[test]
 fn pinned_tool_fails_closed_on_an_invalid_trace() {
     if tool_path().is_none() {
         eprintln!("skipping: pinned tool absent");

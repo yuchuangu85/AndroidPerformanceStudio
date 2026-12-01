@@ -86,6 +86,10 @@ impl CaptureTemplate {
         Self::Custom,
     ];
 
+    pub(in crate::trace) fn requires_process_identity(self) -> bool {
+        matches!(self, Self::GfxPipeline | Self::InputLatency)
+    }
+
     pub(in crate::trace) fn label(self) -> TextKey {
         match self {
             Self::SystemOverview => TextKey::SystemOverview,
@@ -147,16 +151,21 @@ impl CaptureTemplate {
             ]
             .into_iter()
             .collect(),
+            // Keep process/UID metadata for the system-wide scheduling tracks
+            // without enabling the ProcessStats probe's periodic memory polling.
             Self::GfxPipeline => [
                 CpuScheduling,
                 CpuFrequency,
                 GpuFrequency,
                 Atrace,
                 FrameTimeline,
+                ProcessThreadAssociation,
             ]
             .into_iter()
             .collect(),
-            Self::InputLatency => [CpuScheduling, Atrace].into_iter().collect(),
+            Self::InputLatency => [CpuScheduling, Atrace, ProcessThreadAssociation]
+                .into_iter()
+                .collect(),
             Self::MemoryProfile => [
                 NativeHeap,
                 KernelMeminfo,
@@ -715,9 +724,12 @@ fn build_config_text(config: &CaptureConfig) -> String {
     if probes.iter().any(|probe| SYS_STATS_PROBES.contains(probe)) {
         data_sources.push(system_stats_data_source(&probes));
     }
-    if probes
-        .iter()
-        .any(|probe| PROCESS_STATS_PROBES.contains(probe))
+    // These presets need process UIDs for package attribution, independently
+    // of the optional probes and without periodic memory polling.
+    if config.template.requires_process_identity()
+        || probes
+            .iter()
+            .any(|probe| PROCESS_STATS_PROBES.contains(probe))
     {
         let mut process_stats = process_stats_data_source(probes.contains(&Probe::ProcessStats));
         if full_capture {
@@ -2800,7 +2812,10 @@ impl Capture {
     }
 
     pub(in crate::trace) fn toggle_probe(&mut self, probe: Probe, enabled: bool) {
-        if self.is_active() {
+        if self.is_active()
+            || (probe == Probe::ProcessThreadAssociation
+                && self.selected_template.requires_process_identity())
+        {
             return;
         }
         if enabled {
@@ -5073,7 +5088,7 @@ fi
     }
 
     #[::core::prelude::v1::test]
-    fn original_template_defaults_and_category_configs_remain_unchanged() {
+    fn preset_defaults_and_category_configs_match_expected_probes() {
         use Probe::*;
         let cases: &[(CaptureTemplate, &[Probe], &[&str])] = &[
             (
@@ -5133,12 +5148,13 @@ fi
                     GpuFrequency,
                     Atrace,
                     FrameTimeline,
+                    ProcessThreadAssociation,
                 ],
                 &["gfx", "view", "wm"],
             ),
             (
                 CaptureTemplate::InputLatency,
-                &[CpuScheduling, Atrace],
+                &[CpuScheduling, Atrace, ProcessThreadAssociation],
                 &["input", "view", "wm"],
             ),
             (
@@ -5285,6 +5301,65 @@ fi
         assert!(text.contains("meminfo_period_ms: 1000"));
         assert!(text.contains("name: \"android.heapprofd\""));
         assert!(text.contains("process_cmdline: \"com.example.app\""));
+    }
+
+    #[::core::prelude::v1::test]
+    fn graphics_and_input_presets_capture_process_identity_without_memory_polling() {
+        for template in [CaptureTemplate::GfxPipeline, CaptureTemplate::InputLatency] {
+            let mut config = CaptureConfig::new(template);
+            let text = build_config_text(&config);
+            assert!(
+                text.contains("name: \"linux.process_stats\""),
+                "{template:?}"
+            );
+            assert!(text.contains("scan_all_processes_on_start: true"));
+            assert!(text.contains("record_thread_names: true"));
+            assert!(text.contains("name: \"android.packages_list\""));
+            assert!(!text.contains("proc_stats_poll_ms"));
+            assert!(!text.contains("atrace_apps:"));
+
+            config.target_package = Some("com.example.app".to_owned());
+            let text = build_config_text(&config);
+            assert!(text.contains("atrace_apps: \"com.example.app\""));
+            assert!(text.contains("name: \"linux.process_stats\""));
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn graphics_and_input_capture_keeps_identity_with_explicit_probe_selection() {
+        for template in [CaptureTemplate::GfxPipeline, CaptureTemplate::InputLatency] {
+            let mut capture = Capture::new(None);
+            capture.apply_template(template, BTreeSet::new());
+            capture.toggle_probe(Probe::ProcessThreadAssociation, false);
+            assert!(
+                capture
+                    .enabled_probes
+                    .contains(&Probe::ProcessThreadAssociation)
+            );
+
+            // Even a selection resolved without the optional probe must still
+            // send the metadata source in the actual recording config.
+            capture
+                .enabled_probes
+                .remove(&Probe::ProcessThreadAssociation);
+            let config = selected_config(&capture, None);
+            let text = build_config_text(&config);
+            let report = super::super::capture_config::preflight(&text, None, None);
+            assert!(report.can_start(), "{template:?}: {:?}", report.errors);
+            assert!(
+                report
+                    .data_sources
+                    .iter()
+                    .any(|source| source == "linux.process_stats")
+            );
+            assert!(
+                report
+                    .data_sources
+                    .iter()
+                    .any(|source| source == "android.packages_list")
+            );
+            assert!(!text.contains("proc_stats_poll_ms"));
+        }
     }
 
     #[::core::prelude::v1::test]
@@ -5619,17 +5694,6 @@ fi
             assert!(counts.get(&group).copied().unwrap_or(0) > 0, "{group:?}");
         }
         assert_eq!(counts.values().sum::<usize>(), Probe::ALL.len());
-    }
-
-    #[::core::prelude::v1::test]
-    fn template_defaults_match_compose() {
-        assert_eq!(
-            CaptureTemplate::InputLatency.default_probes(),
-            [Probe::CpuScheduling, Probe::Atrace].into_iter().collect()
-        );
-        assert!(CaptureTemplate::Custom.default_probes().is_empty());
-        assert_eq!(CaptureTemplate::GfxPipeline.default_probes().len(), 5);
-        assert_eq!(CaptureTemplate::MemoryProfile.default_probes().len(), 9);
     }
 
     #[::core::prelude::v1::test]

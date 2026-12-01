@@ -15,6 +15,23 @@ pub(crate) const MAX_COLUMNS: usize = 16;
 /// trace string containing a double quote is rejected here rather than
 /// silently misparsed.
 pub(crate) fn parse(bytes: &[u8], max_rows: usize) -> Result<Vec<Vec<String>>, PerfettoError> {
+    parse_records(bytes, max_rows, false)
+}
+
+/// A blank record delimits result sets; quoted empty cells are not separators.
+#[cfg(windows)]
+pub(crate) fn parse_batch(
+    bytes: &[u8],
+    max_rows: usize,
+) -> Result<Vec<Vec<String>>, PerfettoError> {
+    parse_records(bytes, max_rows, true)
+}
+
+fn parse_records(
+    bytes: &[u8],
+    max_rows: usize,
+    batch: bool,
+) -> Result<Vec<Vec<String>>, PerfettoError> {
     let input = std::str::from_utf8(bytes).map_err(|_| PerfettoError::InvalidResult)?;
     let mut rows = Vec::new();
     let mut row = Vec::new();
@@ -38,16 +55,12 @@ pub(crate) fn parse(bytes: &[u8], max_rows: usize) -> Result<Vec<Vec<String>>, P
                 row.push(std::mem::take(&mut field));
                 closed = false;
             }
-            '\n' if !quoted => {
-                push_row(&mut rows, &mut row, &mut field, max_rows)?;
-                closed = false;
-            }
-            '\r' if !quoted => {
-                // Accept CRLF and a bare CR as row terminators outside quotes.
-                if chars.peek() == Some(&'\n') {
+            '\r' | '\n' if !quoted => {
+                if character == '\r' && chars.peek() == Some(&'\n') {
                     chars.next();
                 }
-                push_row(&mut rows, &mut row, &mut field, max_rows)?;
+                let blank_separator = batch && row.is_empty() && field.is_empty() && !closed;
+                push_row(&mut rows, &mut row, &mut field, max_rows, blank_separator)?;
                 closed = false;
             }
             _ if closed => return Err(PerfettoError::InvalidResult),
@@ -75,8 +88,11 @@ fn push_row(
     row: &mut Vec<String>,
     field: &mut String,
     max_rows: usize,
+    blank_separator: bool,
 ) -> Result<(), PerfettoError> {
-    row.push(std::mem::take(field));
+    if !blank_separator {
+        row.push(std::mem::take(field));
+    }
     if rows.len() >= max_rows {
         return Err(PerfettoError::InvalidResult);
     }

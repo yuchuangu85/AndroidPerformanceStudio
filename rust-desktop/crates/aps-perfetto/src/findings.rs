@@ -377,6 +377,7 @@ mod tests {
                     Some("8"),
                     Some("40"),
                     Some("24"),
+                    Some("com.example.app"),
                 ],
                 vec![
                     Some("launcher"),
@@ -385,6 +386,7 @@ mod tests {
                     Some("7"),
                     Some("9"),
                     Some("0"),
+                    None,
                 ],
             ],
         );
@@ -404,6 +406,7 @@ mod tests {
                 Some("8"),
                 Some("40"),
                 Some("24"),
+                Some("com.example.app"),
             ]],
         );
         assert_eq!(
@@ -419,6 +422,7 @@ mod tests {
                 Some("8"),
                 Some("12"),
                 Some("0"),
+                Some("com.example.app"),
             ]],
         );
         assert_eq!(
@@ -536,7 +540,10 @@ mod tests {
         let query = diagnostic("frame_jank");
         let finding = evaluate_finding(
             query,
-            &result(query, vec![vec![Some("app"), None, None, None, None, None]]),
+            &result(
+                query,
+                vec![vec![Some("app"), None, None, None, None, None, None]],
+            ),
         )
         .expect("finding");
         assert_eq!(finding.metric.kind, DiagnosticMetricKind::Rows);

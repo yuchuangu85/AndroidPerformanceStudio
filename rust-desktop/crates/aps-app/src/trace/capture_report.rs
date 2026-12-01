@@ -6,9 +6,13 @@
 //! `write_report` and can assign its returned path to `report.report_path`.
 
 use aps_contracts::SourceDigest;
+#[cfg(windows)]
+use aps_perfetto::TraceProcessor;
+#[cfg(not(windows))]
+use aps_perfetto::TraceSession;
 use aps_perfetto::{
     DiagnosticCategory, DiagnosticQuery, DiagnosticResult, MAX_TRACE_BYTES, PINNED_VERSION,
-    PerfettoError, TraceSession,
+    PerfettoError,
 };
 use aps_platform::CancellationToken;
 use std::{
@@ -162,28 +166,70 @@ pub(in crate::trace) fn inspect(
         }
     };
     report.tool_digest = Some(tool.sha256());
-    let session = match TraceSession::open(tool, trace_path, cancel) {
-        Ok(session) => session,
-        Err(error) => {
-            report.messages.push(check_failure("Trace load", error));
+    #[cfg(windows)]
+    {
+        report = inspect_batch(report, requested_sources, &tool, &identity, cancel);
+    }
+    #[cfg(not(windows))]
+    {
+        let session = match TraceSession::open(tool, trace_path, cancel) {
+            Ok(session) => session,
+            Err(error) => {
+                report.messages.push(check_failure("Trace load", error));
+                return report;
+            }
+        };
+        if session.source_digest() != identity.digest {
+            report
+                .messages
+                .push("Trace identity changed before inspection.".into());
             return report;
         }
-    };
-    if session.source_digest() != identity.digest {
-        report
-            .messages
-            .push("Trace identity changed before inspection.".into());
-        return report;
+        report = analyze(report, requested_sources, cancel, |query| {
+            session.diagnostic(query, cancel)
+        });
     }
-    report = analyze(report, requested_sources, cancel, |query| {
-        session.diagnostic(query, cancel)
-    });
     if cancel.is_cancelled() || !identity_matches(&identity, trace_path) {
         report.status = IntegrityStatus::Unverified;
         report.messages.push("Inspection cancelled or trace identity changed; observations are not verified for the current file.".into());
     }
-    // TraceSession owns and reaps its warm server on Drop, including early exits.
     report
+}
+
+#[cfg(windows)]
+fn inspect_batch(
+    mut report: IntegrityReport,
+    requested_sources: &[String],
+    tool: &TraceProcessor,
+    identity: &TraceIdentity,
+    cancel: &CancellationToken,
+) -> IntegrityReport {
+    let mut queries = vec![STATS, COUNTERS, BOUNDS];
+    let mut seen = std::collections::BTreeSet::new();
+    queries.extend(
+        report
+            .requested_sources
+            .iter()
+            .filter_map(|source| seen.insert(source).then(|| source_query(source)).flatten()),
+    );
+    match tool.diagnostics_one_shot(&identity.path, identity.digest, &queries, cancel) {
+        Ok(results) => {
+            // Source checks share an ID, but each has its own fixed SQL.
+            let mut results: std::collections::BTreeMap<_, _> =
+                queries.iter().map(|query| query.sql).zip(results).collect();
+            analyze(report, requested_sources, cancel, |query| {
+                results
+                    .remove(query.sql)
+                    .ok_or(PerfettoError::InvalidResult)
+            })
+        }
+        Err(error) => {
+            report
+                .messages
+                .push(check_failure("Capture integrity checks", error));
+            report
+        }
+    }
 }
 
 fn valid_identifier(value: &str) -> bool {
@@ -1015,7 +1061,7 @@ mod tests {
         let root = Path::new(env!("CARGO_MANIFEST_DIR"));
         let empty = root.join("../aps-perfetto/tests/fixtures/synthetic-empty.pftrace");
         let tool = crate::perfetto_tool::locate(&cancel).unwrap();
-        let session = TraceSession::open(tool, &empty, &cancel).unwrap();
+        let session = aps_perfetto::TraceSession::open(tool, &empty, &cancel).unwrap();
         for query in [STATS, COUNTERS, BOUNDS] {
             checked_result(&query, session.diagnostic(&query, &cancel).unwrap()).unwrap();
         }
