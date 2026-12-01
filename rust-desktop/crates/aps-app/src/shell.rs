@@ -230,6 +230,7 @@ enum ShellMenu {
     ImportBattery,
     ImportFrameTimeline,
     OpenInspectorArchive,
+    ExportInspectorArchive,
     OpenRecentInspectorArchive { path: PathBuf, generation: u64 },
     ClearRecentInspectorArchives { generation: u64 },
     OpenCapturedCpu,
@@ -461,11 +462,11 @@ fn inspector_menu_groups(
             )
         })
         .separator()
-        .submenu(TextKey::ShellMenuExport, !state.busy, |menu| {
+        .export_submenu(|menu| {
             menu.item_when(
-                false,
+                state.can_export_archive,
                 TextKey::ShellMenuExportArchive,
-                ShellMenu::Unavailable,
+                ShellMenu::ExportInspectorArchive,
             )
         });
     // macOS reaches Settings through the application menu, matching Compose.
@@ -2299,6 +2300,12 @@ impl Studio {
             ShellMenu::OpenInspectorArchive => {
                 self.open_inspector_archive(&OpenInspectorArchive, window, cx)
             }
+            ShellMenu::ExportInspectorArchive => {
+                if self.destination == Destination::LayoutInspector {
+                    self.inspector
+                        .update(cx, |inspector, cx| inspector.export_archive(cx));
+                }
+            }
             ShellMenu::OpenRecentInspectorArchive { path, generation } => {
                 if self.destination == Destination::LayoutInspector
                     && self.inspector_recent.can_open(
@@ -3966,6 +3973,7 @@ mod menubar_tests {
                 busy,
                 has_selection: false,
                 has_archive: false,
+                can_export_archive: false,
                 auto_scan: false,
             },
             history,
@@ -4325,6 +4333,62 @@ mod menubar_tests {
         assert!(render.contains("if cfg!(target_os = \"macos\") { 78. } else { 16. }"));
     }
 
+    #[::core::prelude::v1::test]
+    fn layout_inspector_export_requires_an_available_archive() {
+        let language = Language::English;
+        let mut signatures = Vec::new();
+        for (busy, has_archive, enabled) in [
+            (false, false, false),
+            (false, true, true),
+            (true, true, false),
+            (false, true, false), // Display-only projection.
+        ] {
+            let groups = inspector_menu_groups(
+                InspectorPanelVisibility {
+                    hierarchy: true,
+                    findings: true,
+                    details: true,
+                },
+                LayoutPreferences::default(),
+                crate::inspector::InspectorMenuState {
+                    busy,
+                    has_archive,
+                    can_export_archive: enabled,
+                    ..Default::default()
+                },
+                &InspectorRecentHistory::default(),
+                false,
+                false,
+                language,
+            );
+            let mut build = menubar::RouteMenuBuild::default();
+            build.push(groups.into_iter().next().unwrap(), language, |_, _, _| {});
+            let export = build.menus[0]
+                .items
+                .iter()
+                .find_map(|item| match item {
+                    MenuItem::Submenu(menu)
+                        if menu.name.as_ref() == language.text(TextKey::ShellMenuExport) =>
+                    {
+                        Some(menu)
+                    }
+                    _ => None,
+                })
+                .unwrap();
+            assert_eq!(export.disabled, !enabled);
+            assert!(
+                matches!(export.items.as_slice(), [MenuItem::Action { disabled, .. }] if *disabled == !enabled)
+            );
+            assert!(build.strip[0].rows.iter().any(|row| matches!(row,
+                menubar::StripRow::Item { label, enabled: actual, .. }
+                    if label.as_ref() == language.text(TextKey::ShellMenuExportArchive) && *actual == enabled
+            )));
+            signatures.push(build.signature);
+        }
+        assert_ne!(signatures[0], signatures[1]);
+        assert_ne!(signatures[1], signatures[2]);
+    }
+
     /// The Layout Inspector window menu mirrors Compose NativeViewerMenuBar:
     /// File (Open/Import/Open Recent/Export), View (panes + display options) and
     /// Tools (auto scan + tree navigation + hierarchy ids).
@@ -4340,6 +4404,7 @@ mod menubar_tests {
             busy: false,
             has_selection: false,
             has_archive: true,
+            can_export_archive: true,
             auto_scan: false,
         };
         let groups = inspector_menu_groups(

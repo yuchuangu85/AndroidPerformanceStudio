@@ -550,7 +550,9 @@ impl TraceWorkspace {
     }
 
     fn import_trace(&mut self, path: PathBuf, cx: &mut Context<Self>) {
-        self.import_trace_with_timing(path, true, cx);
+        if !self.importing {
+            self.import_trace_with_timing(path, true, cx);
+        }
     }
 
     fn import_trace_with_timing(
@@ -559,9 +561,6 @@ impl TraceWorkspace {
         measure_import: bool,
         cx: &mut Context<Self>,
     ) {
-        if self.importing {
-            return;
-        }
         let started = Instant::now();
         self.importing = true;
         self.error = None;
@@ -688,6 +687,7 @@ impl TraceWorkspace {
         self.preset_generation += 1;
         self.search_generation += 1;
         self.close_trace_state();
+        self.importing = false;
         self.status = None;
         self.error = None;
         cx.notify();
@@ -1266,6 +1266,9 @@ impl TraceWorkspace {
         output: capture::CaptureOutput,
         cx: &mut Context<Self>,
     ) {
+        // Start from the freshly pulled file for every preset. Saving the
+        // managed copy is independent and must not overwrite import status.
+        self.open_captured_trace(output.trace_path.clone(), cx);
         let artifact = sessions::TraceArtifactRecord {
             id: output.artifact_id.clone(),
             display_name: output.display_name.clone(),
@@ -1287,26 +1290,15 @@ impl TraceWorkspace {
             android_sdk: Some(output.android_sdk),
         };
         let index = self.session_index.clone();
-        let to_save = record.clone();
         let task = cx
             .background_executor()
-            .spawn(async move { index.save(to_save) });
+            .spawn(async move { index.save(record) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
                 match result {
-                    Ok(record) => {
-                        this.status = Some(format!(
-                            "{} · {}",
-                            record.title,
-                            this.language.format(
-                                TextKey::CompletedMb,
-                                &[("value1", &format_file_mb(&record.trace_path))],
-                            )
-                        ));
-                        this.load_sessions(cx);
-                    }
-                    Err(error) => this.error = Some(this.failure(error)),
+                    Ok(_) => this.load_sessions(cx),
+                    Err(error) => this.sessions_error = Some(error),
                 }
                 cx.notify();
             })
@@ -1476,13 +1468,6 @@ fn display_name_from_path(path: &Path) -> String {
         .filter(|name| !name.is_empty())
         .unwrap_or("trace")
         .to_owned()
-}
-
-fn format_file_mb(path: &Path) -> String {
-    let bytes = std::fs::metadata(path)
-        .map(|metadata| metadata.len())
-        .unwrap_or(0);
-    format!("{:.1}", bytes as f64 / (1024.0 * 1024.0))
 }
 
 fn trace_duration_nanos(session: &TraceSession, cancel: &CancellationToken) -> u64 {
@@ -1765,7 +1750,7 @@ impl crate::shell::menubar::MenuHost for TraceWorkspace {
                     )
                 })
                 .separator()
-                .submenu(TextKey::ShellMenuExport, true, |menu| {
+                .export_submenu(|menu| {
                     // The package is built from a stored session; a trace that
                     // was only imported has no capture metadata to export.
                     menu.item_action_when(
@@ -1963,6 +1948,40 @@ impl TraceWorkspace {
 #[cfg(test)]
 mod import_timing_tests {
     use super::*;
+
+    #[::core::prelude::v1::test]
+    fn successful_capture_automatically_uses_the_shared_import_and_viewer() {
+        let capture = include_str!("trace/capture.rs")
+            .split("fn begin_completion(")
+            .nth(1)
+            .unwrap()
+            .split("fn clear_recovered_observation_warning(")
+            .next()
+            .unwrap();
+        let (success, failure) = capture.split_once("Err(error) =>").unwrap();
+        assert!(success.contains("this.on_capture_completed(output, cx)"));
+        assert!(!failure.contains("on_capture_completed"));
+
+        let source = include_str!("trace.rs");
+        let completed = source
+            .split("pub(in crate::trace) fn on_capture_completed(")
+            .nth(1)
+            .unwrap()
+            .split("pub(in crate::trace) fn on_capture_failed(")
+            .next()
+            .unwrap();
+        assert!(completed.contains("self.open_captured_trace(output.trace_path.clone(), cx)"));
+        assert!(!completed.contains("CaptureTemplate"));
+        let import = source
+            .split("fn import_trace_with_timing(")
+            .nth(1)
+            .unwrap()
+            .split("fn close_trace_state(")
+            .next()
+            .unwrap();
+        assert!(import.contains("TraceSession::open"));
+        assert!(import.contains("self.open_external_viewer(None, cx)"));
+    }
 
     #[::core::prelude::v1::test]
     fn trace_cost_is_published_after_the_current_import_not_capture() {

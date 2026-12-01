@@ -1762,7 +1762,7 @@ impl crate::shell::menubar::MenuHost for FrameWorkspace {
                 )
             })
             .separator()
-            .submenu(TextKey::ShellMenuExport, true, |menu| {
+            .export_submenu(|menu| {
                 menu.item_when(
                     has_analysis,
                     TextKey::FrameExportCsv,

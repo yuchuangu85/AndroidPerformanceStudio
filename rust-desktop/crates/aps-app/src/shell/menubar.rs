@@ -190,6 +190,17 @@ impl<C> MenuGroup<C> {
         this
     }
 
+    /// Publish Export even when unavailable, but enable it only when at
+    /// least one format can run. Format eligibility belongs to the workspace.
+    pub(crate) fn export_submenu(self, build: impl FnOnce(Submenu<C>) -> Submenu<C>) -> Self {
+        let menu = build(Submenu::new());
+        let enabled = menu
+            .entries
+            .iter()
+            .any(|entry| matches!(entry, MenuEntry::Item { enabled: true, .. }));
+        self.submenu(TextKey::ShellMenuExport, enabled, |_| menu)
+    }
+
     pub(crate) fn separator(mut self) -> Self {
         self.entries.push(MenuEntry::Separator);
         self
@@ -453,6 +464,7 @@ impl RouteMenuBuild {
                     let name = label.resolve(language);
                     self.signature.push_str(&name);
                     self.signature.push('>');
+                    self.signature.push(if enabled { '+' } else { '-' });
                     let mut submenu_items = Vec::new();
                     let mut submenu_rows = Vec::new();
                     self.push_entries(
@@ -694,6 +706,37 @@ mod tests {
         // Header row + two command rows + separator in the flattened strip.
         assert_eq!(build.strip[0].rows.len(), 4);
         assert_eq!(build.dispatch.len(), 2);
+    }
+
+    #[::core::prelude::v1::test]
+    fn export_submenu_tracks_available_formats_without_enabling_unsupported_rows() {
+        for ready in [false, true] {
+            let mut build = RouteMenuBuild::default();
+            build.push(
+                MenuGroup::new(TextKey::ShellMenuFile).export_submenu(|menu| {
+                    menu.item_when(ready, TextKey::RawTracePftrace, 1u8)
+                        .item_when(false, TextKey::SessionPackageZip, 2u8)
+                }),
+                Language::English,
+                |_, _, _| {},
+            );
+            let [MenuItem::Submenu(export)] = build.menus[0].items.as_slice() else {
+                panic!("expected Export submenu");
+            };
+            assert_eq!(export.disabled, !ready);
+            let [
+                StripRow::Header(_),
+                StripRow::Item { enabled: raw, .. },
+                StripRow::Item {
+                    enabled: package, ..
+                },
+            ] = build.strip[0].rows.as_slice()
+            else {
+                panic!("expected Export header and two formats");
+            };
+            assert_eq!(*raw, ready);
+            assert!(!package);
+        }
     }
 
     #[::core::prelude::v1::test]

@@ -11140,7 +11140,7 @@ fn cpu_file_menu(ws: &CpuWorkspace) -> MenuGroup<CpuMenuCommand> {
             )
         })
         .separator()
-        .submenu(TextKey::ShellMenuExport, true, |menu| {
+        .export_submenu(|menu| {
             menu.item_action_when(
                 can_export,
                 TextKey::CpuWorkspaceExportReportJson,

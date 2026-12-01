@@ -110,7 +110,7 @@ impl ImportWorkspace {
         group: MenuGroup<ImportMenuCommand>,
         ready: bool,
     ) -> MenuGroup<ImportMenuCommand> {
-        group.submenu(TextKey::ShellMenuExport, true, |submenu| {
+        group.export_submenu(|submenu| {
             submenu
                 .item_when(
                     ready,
@@ -140,35 +140,34 @@ impl ImportWorkspace {
         let file = Self::open_row(MenuGroup::new(TextKey::ShellMenuFile), !self.busy);
         let file = Self::open_recent(file, false);
         let ready = self.page_export_ready() && matches!(self.session, Some(Session::Network(_)));
-        file.separator()
-            .submenu(TextKey::ShellMenuExport, true, |menu| {
-                menu.item_when(
-                    ready,
-                    TextKey::NetworkSaveJson,
-                    ImportMenuCommand::NetworkExport(network::exports::NetworkExport::Json),
-                )
-                .item_when(
-                    ready,
-                    TextKey::NetworkSaveCsv,
-                    ImportMenuCommand::NetworkExport(network::exports::NetworkExport::Csv),
-                )
-                .item_when(
-                    ready,
-                    TextKey::NetworkPartialHar,
-                    ImportMenuCommand::NetworkExport(network::exports::NetworkExport::PartialHar),
-                )
-                .separator()
-                .item_when(
-                    ready,
-                    TextKey::ImportCopyPageJson,
-                    ImportMenuCommand::CopyPage(PageExport::Json),
-                )
-                .item_when(
-                    ready,
-                    TextKey::ImportCopyPageCsv,
-                    ImportMenuCommand::CopyPage(PageExport::Csv),
-                )
-            })
+        file.separator().export_submenu(|menu| {
+            menu.item_when(
+                ready,
+                TextKey::NetworkSaveJson,
+                ImportMenuCommand::NetworkExport(network::exports::NetworkExport::Json),
+            )
+            .item_when(
+                ready,
+                TextKey::NetworkSaveCsv,
+                ImportMenuCommand::NetworkExport(network::exports::NetworkExport::Csv),
+            )
+            .item_when(
+                ready,
+                TextKey::NetworkPartialHar,
+                ImportMenuCommand::NetworkExport(network::exports::NetworkExport::PartialHar),
+            )
+            .separator()
+            .item_when(
+                ready,
+                TextKey::ImportCopyPageJson,
+                ImportMenuCommand::CopyPage(PageExport::Json),
+            )
+            .item_when(
+                ready,
+                TextKey::ImportCopyPageCsv,
+                ImportMenuCommand::CopyPage(PageExport::Csv),
+            )
+        })
     }
 
     fn gpu_menu_groups(&self) -> Vec<MenuGroup<ImportMenuCommand>> {
@@ -189,24 +188,22 @@ impl ImportWorkspace {
     /// Startup follows Compose's StartupProfilerFileMenu: Open… and Export ▸ with
     /// the CSV row before the JSON row.
     fn startup_menu_groups(&self) -> Vec<MenuGroup<ImportMenuCommand>> {
-        let ready = self.page_export_ready();
+        let ready = self.page_export_ready() && matches!(self.session, Some(Session::Startup(_)));
         let file = Self::open_row(MenuGroup::new(TextKey::ShellMenuFile), !self.busy);
         let file = Self::open_recent(file, false);
-        let file = file
-            .separator()
-            .submenu(TextKey::ShellMenuExport, true, |submenu| {
-                submenu
-                    .item_when(
-                        ready,
-                        TextKey::StartupSaveCsv,
-                        ImportMenuCommand::SavePage(PageExport::Csv),
-                    )
-                    .item_when(
-                        ready,
-                        TextKey::StartupSaveJson,
-                        ImportMenuCommand::SavePage(PageExport::Json),
-                    )
-            });
+        let file = file.separator().export_submenu(|submenu| {
+            submenu
+                .item_when(
+                    ready,
+                    TextKey::StartupSaveCsv,
+                    ImportMenuCommand::SavePage(PageExport::Csv),
+                )
+                .item_when(
+                    ready,
+                    TextKey::StartupSaveJson,
+                    ImportMenuCommand::SavePage(PageExport::Json),
+                )
+        });
         vec![file]
     }
 }
@@ -391,7 +388,28 @@ mod tests {
     fn page_exports_stay_disabled_until_a_page_is_published() {
         for kind in ROUTES {
             let workspace = ImportWorkspace::new(kind, Language::English);
-            let rows = strip_rows(workspace.menu_groups(Language::English).remove(0));
+            let mut build = RouteMenuBuild::default();
+            build.push(
+                workspace.menu_groups(Language::English).remove(0),
+                Language::English,
+                |_, _, _| {},
+            );
+            let export_label = label(TextKey::ShellMenuExport);
+            let export_menu = build.menus[0]
+                .items
+                .iter()
+                .find_map(|item| match item {
+                    gpui_kit::MenuItem::Submenu(menu) if menu.name.as_ref() == export_label => {
+                        Some(menu)
+                    }
+                    _ => None,
+                })
+                .expect("native Export submenu");
+            assert!(
+                export_menu.disabled,
+                "{kind:?} Export submenu enabled without data"
+            );
+            let rows = build.strip.remove(0).rows;
             let export = row_labels(&rows)
                 .iter()
                 .position(|row| row == &label(TextKey::ShellMenuExport))

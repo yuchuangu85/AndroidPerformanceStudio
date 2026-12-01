@@ -173,7 +173,7 @@ impl ImportWorkspace {
     /// Export ▸ and Tools > Reset Statistics. The reset remains unavailable;
     /// capture bundles require matching owned or restored capture evidence.
     pub(super) fn battery_menu_groups(&self) -> Vec<MenuGroup<ImportMenuCommand>> {
-        let ready = self.page_export_ready();
+        let ready = self.page_export_ready() && matches!(self.session, Some(Session::Battery(_)));
         let file = Self::open_row(MenuGroup::new(TextKey::ShellMenuFile), !self.busy);
         let file = file.submenu(TextKey::ShellMenuOpenRecent, true, |mut submenu| {
             if self.battery().shell.sessions.is_empty() {
@@ -201,30 +201,28 @@ impl ImportWorkspace {
                 ImportMenuCommand::Unavailable,
             )
         });
-        let file = file
-            .separator()
-            .submenu(TextKey::ShellMenuExport, true, |submenu| {
-                submenu
-                    .item_when(
-                        ready,
-                        TextKey::BatterySaveSessionJson,
-                        ImportMenuCommand::BatterySessionExport(
-                            session_export::BatterySessionFormat::Json,
-                        ),
-                    )
-                    .item_when(
-                        ready,
-                        TextKey::BatterySaveSessionCsv,
-                        ImportMenuCommand::BatterySessionExport(
-                            session_export::BatterySessionFormat::Csv,
-                        ),
-                    )
-                    .item_when(
-                        ready && self.battery_capture_artifact().is_some(),
-                        TextKey::BatteryCaptureBundle,
-                        ImportMenuCommand::BatteryCaptureBundle,
-                    )
-            });
+        let file = file.separator().export_submenu(|submenu| {
+            submenu
+                .item_when(
+                    ready,
+                    TextKey::BatterySaveSessionJson,
+                    ImportMenuCommand::BatterySessionExport(
+                        session_export::BatterySessionFormat::Json,
+                    ),
+                )
+                .item_when(
+                    ready,
+                    TextKey::BatterySaveSessionCsv,
+                    ImportMenuCommand::BatterySessionExport(
+                        session_export::BatterySessionFormat::Csv,
+                    ),
+                )
+                .item_when(
+                    ready && self.battery_capture_artifact().is_some(),
+                    TextKey::BatteryCaptureBundle,
+                    ImportMenuCommand::BatteryCaptureBundle,
+                )
+        });
         let ready = !self.busy && !self.export_busy && !self.battery().shell.capture.in_progress;
         let device = self.battery_device_serial().is_some();
         let tools = MenuGroup::new(TextKey::ShellMenuTools)

@@ -71,6 +71,7 @@ pub(in crate::trace) fn capture_page(
         runtime_notice: this.capture.runtime_notice().map(str::to_owned),
         integrity: this.capture.integrity().cloned(),
         active: this.capture.is_active(),
+        importing: this.importing,
         startup_unconfirmed: this.capture.startup_unconfirmed(),
         state: this.capture.state().clone(),
         inputs: inputs.map(|inputs| CaptureInputsSnapshot {
@@ -119,6 +120,7 @@ struct CaptureSnapshot {
     runtime_notice: Option<String>,
     integrity: Option<CaptureIntegritySummary>,
     active: bool,
+    importing: bool,
     startup_unconfirmed: bool,
     state: CaptureState,
     inputs: Option<CaptureInputsSnapshot>,
@@ -630,14 +632,15 @@ fn configuration_content(
             studio::compact_text_button(
                 "capture-open",
                 language.text(TextKey::OpenInPerfettoUi),
-                true,
+                !snapshot.importing,
                 false,
                 &colors,
             )
             .on_click(move |_, _, cx| {
-                let path = path.clone();
                 let _ = open_entity.update(cx, |this, cx| {
-                    this.open_captured_trace(path.clone(), cx);
+                    if !this.importing {
+                        this.open_captured_trace(path.clone(), cx);
+                    }
                 });
             }),
         );

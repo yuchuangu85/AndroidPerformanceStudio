@@ -1120,7 +1120,7 @@ impl crate::shell::menubar::MenuHost for BenchmarkWorkspace {
         use crate::shell::menubar::MenuGroup;
 
         let busy = self.state.busy;
-        let has_report = self.state.report.is_some();
+        let can_export = self.state.report.is_some() && self.state.gate.is_some();
         let has_reports = !self.state.recent_reports.is_empty();
         let has_trace = self.state.current.as_ref().is_some_and(|run| {
             run.cases()
@@ -1153,14 +1153,14 @@ impl crate::shell::menubar::MenuHost for BenchmarkWorkspace {
                 TextKey::BenchmarkCompare,
                 BenchmarkMenuCommand::Compare,
             )
-            .submenu(TextKey::ShellMenuExport, has_report, |menu| {
+            .export_submenu(|menu| {
                 menu.item_when(
-                    has_report,
+                    can_export,
                     TextKey::BenchmarkExportPdf,
                     BenchmarkMenuCommand::ExportPdf,
                 )
                 .item_when(
-                    has_report,
+                    can_export,
                     TextKey::BenchmarkExportCsv,
                     BenchmarkMenuCommand::ExportCsv,
                 )

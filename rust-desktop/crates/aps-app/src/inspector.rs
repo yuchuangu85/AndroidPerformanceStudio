@@ -5139,6 +5139,7 @@ pub struct InspectorMenuState {
     pub busy: bool,
     pub has_selection: bool,
     pub has_archive: bool,
+    pub can_export_archive: bool,
     pub auto_scan: bool,
 }
 
@@ -5148,6 +5149,7 @@ impl InspectorWorkspace {
             busy: self.busy,
             has_selection: self.selected.is_some(),
             has_archive: self.archive.is_some(),
+            can_export_archive: self.can_export_archive(),
             auto_scan: self.auto_scan.enabled,
         }
     }

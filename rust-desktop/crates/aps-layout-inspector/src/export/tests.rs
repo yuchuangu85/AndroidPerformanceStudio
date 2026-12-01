@@ -203,6 +203,25 @@ fn imported_roundtrip_retains_exact_payloads_even_after_input_is_deleted() {
 }
 
 #[test]
+fn archive_export_eligibility_requires_real_hierarchy_evidence() {
+    let mut archive = typed(&snapshot());
+    assert!(archive.can_export_archive());
+
+    archive.export_payload = ExportPayload::projection_only();
+    assert!(!archive.can_export_archive());
+
+    archive.export_payload = ExportPayload::default();
+    archive.archive_version = 3;
+    assert!(!archive.can_export_archive());
+
+    archive.archive_version = 1;
+    for window in &mut archive.windows {
+        window.nodes.clear();
+    }
+    assert!(!archive.can_export_archive());
+}
+
+#[test]
 fn retained_payload_frame_mismatch_and_missing_evidence_fail_closed() {
     let temp = TempWorkspace::create(&std::env::temp_dir()).unwrap();
     let cancel = CancellationToken::new();

@@ -51,6 +51,23 @@ pub struct ArchiveExport {
 }
 
 impl InspectorArchive {
+    /// Cheap eligibility check for UI actions. Full validation still runs on save.
+    pub fn can_export_archive(&self) -> bool {
+        self.check_export_evidence().is_ok()
+    }
+
+    fn check_export_evidence(&self) -> Result<(), InspectorError> {
+        if self.export_payload.projection_only
+            || !self.windows.iter().any(|window| !window.nodes.is_empty())
+        {
+            return Err(InspectorError::MissingEvidence);
+        }
+        if self.frame.protocol_major != 1 || !(1..=2).contains(&self.archive_version) {
+            return Err(InspectorError::UnsupportedVersion);
+        }
+        Ok(())
+    }
+
     /// Writes the known captured evidence without redaction. The caller must
     /// obtain explicit consent for sensitive runtime values/screenshots.
     /// Never overwrites a destination, even a dangling symlink. Cancellation
@@ -82,12 +99,7 @@ impl InspectorArchive {
         max_archive: u64,
     ) -> Result<ArchiveExport, InspectorError> {
         check_cancel(cancel)?;
-        if self.export_payload.projection_only {
-            return Err(InspectorError::MissingEvidence);
-        }
-        if self.frame.protocol_major != 1 || !(1..=2).contains(&self.archive_version) {
-            return Err(InspectorError::UnsupportedVersion);
-        }
+        self.check_export_evidence()?;
         let parent = destination
             .parent()
             .filter(|p| !p.as_os_str().is_empty())

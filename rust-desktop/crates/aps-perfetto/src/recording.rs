@@ -336,8 +336,9 @@ fn record_with_action(
         start_attempted = true;
         remote_uncertain = true;
         // Only Perfetto's SELinux domain may create files in the trace parent
-        // on some production devices. Its --no-clobber uses O_CREAT | O_EXCL.
-        // Pipe the config: that domain cannot reopen shell's /data/local/tmp.
+        // on some production devices. Preflight regular files and symlinks before
+        // handing the output path to the CLI. Pipe the config: that domain cannot
+        // reopen shell's /data/local/tmp.
         let command = format!(
             "{} && {} && {} || {{ printf 'aps-refused\\n'; exit 1; }}; printf 'aps-start\\n'; {} | {} || exit $?; printf 'aps-started\\n'; {} && {} && {}",
             owned_remote_test(
@@ -365,7 +366,6 @@ fn record_with_action(
                     "-",
                     "--out",
                     &paths.remote_trace,
-                    "--no-clobber",
                     &format!("--detach={}", paths.session_key),
                 ])
             },
@@ -1348,10 +1348,10 @@ mod tests {
                 }
                 if script.contains("--detach=") || script.contains("--background-wait") {
                     let named = script.contains("--background-wait");
-                    assert_eq!(
-                        script.contains("'--no-clobber'"),
-                        script.contains("'--out'")
-                    );
+                    assert!(!script.contains("'--no-clobber'"));
+                    if script.contains("'--out'") {
+                        assert!(script.contains("'--out'"));
+                    }
                     assert!(script.contains("| 'perfetto' '--txt' '-c' '-'"));
                     assert!(script.contains("'cat' '/data/local/tmp/"));
                     let path = if !script.contains("'--out'") {

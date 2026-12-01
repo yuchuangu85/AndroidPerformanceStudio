@@ -31,10 +31,20 @@ impl ExportRequest {
 }
 
 impl InspectorWorkspace {
+    pub(super) fn can_export_archive(&self) -> bool {
+        !self.busy
+            && !self.capturing
+            && !self.export.active
+            && self
+                .archive
+                .as_deref()
+                .is_some_and(InspectorArchive::can_export_archive)
+    }
+
     /// Native File/Export callback entry. First asks for sensitive-evidence
     /// consent, then opens the native save picker. No implicit export path.
     pub fn export_archive(&mut self, cx: &mut Context<Self>) {
-        if self.busy || self.capturing || self.export.active {
+        if !self.can_export_archive() {
             return;
         }
         let Some(archive) = self.archive.clone() else {
