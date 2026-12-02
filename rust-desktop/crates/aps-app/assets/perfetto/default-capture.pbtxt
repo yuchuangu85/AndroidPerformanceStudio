@@ -23,14 +23,11 @@ data_sources: {
     }
 }
 unique_session_name: "my_custom_session"
-# Verbose WM, input, layers and transactions can be expensive and sensitive.
+# WM uses producer defaults for compatibility with older Perfetto parsers.
+# WM, input, layers and transactions can be expensive and sensitive.
 data_sources: {
     config {
         name: "android.windowmanager"
-        windowmanager_config: {
-            log_level: LOG_LEVEL_VERBOSE
-            log_frequency: LOG_FREQUENCY_TRANSACTION
-        }
     }
 }
 data_sources: {

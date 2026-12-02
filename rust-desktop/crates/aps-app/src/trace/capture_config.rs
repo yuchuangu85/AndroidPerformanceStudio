@@ -18,6 +18,13 @@ const MAX_CONFIG_BYTES: usize = 1024 * 1024;
 const MAX_TOKENS: usize = 65_536;
 const MAX_DEPTH: usize = 64;
 const DRAFT_NAME: &str = "capture-config.pbtxt";
+// SHA-256 of the two previously shipped defaults, with and without the Java
+// HPROF block. Match exact bytes so user edits are never silently discarded.
+const LEGACY_DEFAULT_DIGESTS: [&str; 2] = [
+    "8fe4dc27b54e253bf57b79f972d80a1c9f98373a21f1f7443620db9af77dc1e4",
+    "ea9188d17ba0fb3205535095c2b683bef2f9408b75808aac872bcaff462c51e4",
+];
+#[cfg(test)]
 const LEGACY_JAVA_HPROF_BLOCK: &str = r#"# Repeated Java heap graphs / smaps can pause and expose selected processes.
 data_sources {
     config {
@@ -61,8 +68,9 @@ pub(in crate::trace) fn default_text() -> &'static str {
 /// Migrate only the previously bundled default; never strip a source from a
 /// user-edited config or rewrite the stored draft implicitly during loading.
 pub(in crate::trace) fn migrate_legacy_default(text: String) -> String {
-    let stripped = text.replacen(LEGACY_JAVA_HPROF_BLOCK, "", 1);
-    if stripped != text && stripped == default_text() {
+    if aps_contracts::SourceDigest::hash_reader(text.as_bytes(), MAX_CONFIG_BYTES as u64)
+        .is_ok_and(|digest| LEGACY_DEFAULT_DIGESTS.contains(&digest.to_hex().as_str()))
+    {
         default_text().to_owned()
     } else {
         text
@@ -1079,30 +1087,41 @@ mod tests {
         assert!(default_text().contains("process_cmdline: \"com.tcl.android.launcher\""));
         assert!(!default_text().contains("android.java_hprof"));
         assert!(!default_text().contains("java_hprof_config"));
+        assert!(!default_text().contains("windowmanager_config"));
     }
 
     #[test]
     fn migrates_only_the_legacy_bundled_default() {
-        let legacy = default_text().replace(
+        let old_default = default_text()
+            .replace(
+                "# WM uses producer defaults for compatibility with older Perfetto parsers.\n# WM, input, layers and transactions can be expensive and sensitive.",
+                "# Verbose WM, input, layers and transactions can be expensive and sensitive.",
+            )
+            .replace(
+                "        name: \"android.windowmanager\"\n",
+                "        name: \"android.windowmanager\"\n        windowmanager_config: {\n            log_level: LOG_LEVEL_VERBOSE\n            log_frequency: LOG_FREQUENCY_TRANSACTION\n        }\n",
+            );
+        let oldest_default = old_default.replace(
             "# Broad atrace app/category scope",
             &format!("{LEGACY_JAVA_HPROF_BLOCK}# Broad atrace app/category scope"),
         );
-        assert_eq!(migrate_legacy_default(legacy.clone()), default_text());
         assert_eq!(
             migrate_legacy_default(default_text().to_owned()),
             default_text()
         );
-        let edited = format!("{legacy}\n# user edit\n");
-        assert_eq!(migrate_legacy_default(edited.clone()), edited);
 
         let temp = TempWorkspace::create(&std::env::temp_dir()).unwrap();
-        save_draft(temp.path(), &legacy).unwrap();
-        let loaded = load_draft(temp.path()).unwrap().unwrap();
-        assert_eq!(migrate_legacy_default(loaded), default_text());
-        assert_eq!(
-            fs::read_to_string(temp.path().join(DRAFT_NAME)).unwrap(),
-            legacy
-        );
+        for legacy in [old_default, oldest_default] {
+            let edited = format!("{legacy}\n# user edit\n");
+            assert_eq!(migrate_legacy_default(edited.clone()), edited);
+            save_draft(temp.path(), &legacy).unwrap();
+            let loaded = load_draft(temp.path()).unwrap().unwrap();
+            assert_eq!(migrate_legacy_default(loaded), default_text());
+            assert_eq!(
+                fs::read_to_string(temp.path().join(DRAFT_NAME)).unwrap(),
+                legacy
+            );
+        }
     }
 
     #[test]
