@@ -46,7 +46,7 @@ ADB dumpheap / imported HPROF
 
 ### HPROF
 
-1. 选择设备和可调试进程，点击 Dump Heap，或导入 `.hprof`。
+1. 选择设备和可调试进程，点击工具栏中的「抓取堆」；已有 `.hprof` 时，可直接通过「文件 → 导入 → Java 堆…」离线打开。
 2. 等待来源校验、可选转换、解析、索引和摘要完成。
 3. 从 Class List 找到可疑类，进入实例列表和对象详情。
 4. 用 Fields/References、nearest GC root 和 Dominator 追查保留路径。
