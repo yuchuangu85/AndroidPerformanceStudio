@@ -15,7 +15,7 @@ Memory Profiler 用于抓取或导入 Java HPROF，并在可用时关联 Native 
 - Dump Heap 或导入 `.hprof`；必要时使用宿主 `hprof-conv` 生成标准副本。
 - Class List 展示对象数、shallow size、retained size、heap/来源和可用性。
 - Instance List 保留快照内对象 ID；详情支持字段、引用、数组页和对象路径。
-- Dominator tree 用于识别保留内存的支配对象和 retained size。
+- Dominator tree 用于识别保留内存的支配对象和 retained size；可拖拽树和实例详情之间的分隔线调整两侧宽度。
 - Reference path/nearest GC root 用于调查对象为何仍可达；未知边和缺失详情保持显式。
 - Snapshot Diff 比较两个兼容快照的类、对象数和大小变化；不把不同来源混成同一快照。
 - 实时内存对比可同时采样两台及以上设备；每台设备独立选择一个运行中的应用进程。当前数值和历史折线按设备区分颜色。

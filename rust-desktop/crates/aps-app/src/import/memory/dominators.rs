@@ -21,6 +21,7 @@ use aps_ui_foundation::{Language, TextKey};
 use gpui_kit::{
     component::{
         input::Input,
+        resizable::{h_resizable, resizable_panel},
         scroll::{ScrollableElement, Scrollbar, ScrollbarAxis},
     },
     prelude::*,
@@ -31,6 +32,8 @@ use std::rc::Rc;
 
 const FILTERS_WIDTH: f32 = 190.;
 const INSPECTOR_WIDTH: f32 = 330.;
+const MIN_TREE_WIDTH: f32 = 280.;
+const MIN_INSPECTOR_WIDTH: f32 = 260.;
 const SUMMARY_HEIGHT: f32 = 44.;
 const CARD_GAP: f32 = 4.;
 const MAX_INDENT_DEPTH: u32 = 10;
@@ -45,6 +48,19 @@ fn palette_color(index: usize) -> Rgba {
 
 fn indent_for(depth: u32) -> f32 {
     8. + depth.min(MAX_INDENT_DEPTH) as f32 * INDENT_PER_DEPTH
+}
+
+fn dominator_pane_widths(width: f32) -> (std::ops::Range<Pixels>, std::ops::Range<Pixels>, Pixels) {
+    let width = width.max(0.);
+    // Keep both panes visible without locking the divider in narrow windows.
+    let tree_min = MIN_TREE_WIDTH.min(width * 0.5);
+    let inspector_min = MIN_INSPECTOR_WIDTH.min(width * 0.4);
+    let inspector_max = width - tree_min;
+    (
+        px(tree_min)..px((width - inspector_min).max(tree_min)),
+        px(inspector_min)..px(inspector_max),
+        px(INSPECTOR_WIDTH.clamp(inspector_min, inspector_max)),
+    )
 }
 
 /// One flattened dominator-tree entry; the tree is pre-projected because
@@ -811,7 +827,36 @@ impl ImportWorkspace {
             &self.memory_state.dominator_column_widths,
             cx,
         );
-        let inspector = self.render_memory_inspector(colors, cx);
+        let tree = studio::card(colors)
+            .id("memory-dominator-analysis-card")
+            .size_full()
+            .p_0()
+            .gap_0()
+            .overflow_hidden()
+            .child(tree);
+        let inspector = studio::card(colors)
+            .id("memory-inspector-card")
+            .size_full()
+            .p_0()
+            .gap_0()
+            .overflow_hidden()
+            .child(self.render_memory_inspector(colors, cx));
+        let split = container_query(move |size, _, _| {
+            let (tree_range, inspector_range, inspector_width) =
+                dominator_pane_widths(f32::from(size.width));
+            h_resizable("memory-dominator-inspector-split")
+                .child(resizable_panel().size_range(tree_range).child(tree))
+                .child(
+                    resizable_panel()
+                        .size(inspector_width)
+                        .size_range(inspector_range)
+                        .fixed()
+                        .child(inspector),
+                )
+        })
+        .flex_1()
+        .min_w_0()
+        .min_h_0();
 
         let mut root = div()
             .id("memory-dominators")
@@ -859,27 +904,38 @@ impl ImportWorkspace {
                                 .child(filters),
                         ),
                 )
-                .child(
-                    studio::card(colors)
-                        .id("memory-dominator-analysis-card")
-                        .flex_1()
-                        .min_w(px(0.))
-                        .h_full()
-                        .p_0()
-                        .gap_0()
-                        .child(tree),
-                )
-                .child(
-                    studio::card(colors)
-                        .id("memory-inspector-card")
-                        .w(px(INSPECTOR_WIDTH))
-                        .h_full()
-                        .flex_shrink_0()
-                        .p_0()
-                        .gap_0()
-                        .child(inspector),
-                ),
+                .child(split),
         )
         .into_any_element()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn dominator_split_preserves_default_inspector_width_and_reserves_both_minima() {
+        let (tree, inspector, initial) = dominator_pane_widths(1_000.);
+        assert_eq!(initial, px(330.));
+        assert_eq!(tree, px(280.)..px(740.));
+        assert_eq!(inspector, px(260.)..px(720.));
+        assert_eq!(tree.end + inspector.start, px(1_000.));
+        assert_eq!(tree.start + inspector.end, px(1_000.));
+    }
+
+    #[::core::prelude::v1::test]
+    fn dominator_split_clamps_default_and_keeps_both_panes_in_narrow_windows() {
+        let (_, _, initial) = dominator_pane_widths(560.);
+        assert_eq!(initial, px(280.));
+        let (tree, inspector, initial) = dominator_pane_widths(270.);
+        assert_eq!(tree, px(135.)..px(162.));
+        assert_eq!(inspector, px(108.)..px(135.));
+        assert_eq!(initial, px(135.));
+        let (tree, inspector, initial) = dominator_pane_widths(0.);
+        assert_eq!(
+            (tree, inspector, initial),
+            (px(0.)..px(0.), px(0.)..px(0.), px(0.))
+        );
     }
 }
