@@ -6,8 +6,11 @@ rust-version.workspace = true
 publish.workspace = true
 
 [dependencies]
+aps-contracts = { path = "../aps-contracts" }
+aps-json = { path = "../aps-json" }
 aps-platform = { path = "../aps-platform" }
 aps-hprof-engine = { path = "../aps-hprof-engine" }
+serde = { version = "=1.0.229", features = ["derive"] }
 serde_json.workspace = true
 
 [[bin]]

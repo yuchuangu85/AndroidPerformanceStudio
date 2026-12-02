@@ -1,0 +1,11 @@
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.aps.memorygraphicsfixture">
+    <uses-sdk android:minSdkVersion="31" android:targetSdkVersion="35"/>
+    <application android:debuggable="true" android:allowBackup="false"
+        android:label="APS Graphics Evidence Fixture"
+        android:theme="@android:style/Theme.Material.NoActionBar">
+        <activity android:name=".GraphicsActivity" android:exported="false"/>
+    </application>
+    <instrumentation android:name=".GraphicsSmoke"
+        android:targetPackage="com.aps.memorygraphicsfixture"
+        android:label="APS Graphics Evidence Smoke"/>
+</manifest>

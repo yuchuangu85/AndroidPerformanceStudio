@@ -1032,6 +1032,14 @@ impl AiRuntime {
         } else {
             options.context.clone()
         };
+        if let Some(request) = effective_context
+            .as_ref()
+            .filter(|context| context.has_memory_diagnosis_evidence())
+        {
+            // Reject malformed diagnosis context before source projection and
+            // especially before any legacy MCP process can be spawned.
+            request.validate().map_err(|_| RuntimeError::Context)?;
+        }
         if !options.include_source {
             if let Some(context) = &mut effective_context {
                 context.clear_source_context();

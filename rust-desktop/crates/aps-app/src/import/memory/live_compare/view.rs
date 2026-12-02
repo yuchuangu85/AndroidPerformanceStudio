@@ -121,7 +121,7 @@ impl ImportWorkspace {
                 studio::text_button(
                     "memory-compare-start",
                     language.text(TextKey::MemoryCompareStart),
-                    can_select && selected_count >= 2,
+                    can_select && selected_count >= 2 && !self.diagnosis_is_active(),
                     true,
                     colors,
                 )

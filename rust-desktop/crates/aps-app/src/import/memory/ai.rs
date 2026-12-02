@@ -1,4 +1,4 @@
-//! Only published HPROF leak findings enter AI; the heap and source stay local.
+//! AI receives bounded evidence from the explicitly selected Memory view.
 
 use super::ImportWorkspace;
 use super::state::MemoryViewMode;
@@ -30,7 +30,16 @@ fn limits(max_bytes: u64) -> Limits {
 
 impl ImportWorkspace {
     pub(super) fn memory_ai_available(&self) -> bool {
-        if self.memory_state.loading || self.session_id.is_none() {
+        if self.memory_state.loading
+            || self.memory_live_agent_selected()
+            || self.memory_state.view_mode == MemoryViewMode::History
+        {
+            return false;
+        }
+        if self.memory_automation_selected() {
+            return self.memory_automation_evidence().is_ok_and(|e| e.is_some());
+        }
+        if self.session_id.is_none() {
             return false;
         }
         if self.memory_state.view_mode == MemoryViewMode::Diff {
@@ -53,6 +62,11 @@ impl ImportWorkspace {
     }
 
     pub(super) fn memory_leak_analysis_request(&self) -> Result<AnalysisRequest, String> {
+        if self.memory_live_agent_selected()
+            || self.memory_state.view_mode == MemoryViewMode::History
+        {
+            return Err(self.language.text(TextKey::MemoryLiveAiUnavailable).into());
+        }
         if matches!(
             self.memory_state.view_mode,
             MemoryViewMode::SampledArt | MemoryViewMode::BitmapDump
@@ -61,6 +75,12 @@ impl ImportWorkspace {
         }
         if self.memory_state.loading {
             return Err(self.language.text(TextKey::MemoryAiNotReady).into());
+        }
+        if self.memory_automation_selected() {
+            let evidence = self
+                .memory_automation_evidence()?
+                .ok_or_else(|| self.language.text(TextKey::MemoryAiNotReady).to_owned())?;
+            return build_diagnosis_request(self.generation, evidence);
         }
         if self.memory_state.view_mode == MemoryViewMode::Diff {
             let report = self.memory_current_comparison()?;
@@ -101,6 +121,27 @@ impl ImportWorkspace {
         }
         request.mcp = self.memory_mcp_context(snapshot);
         Ok(request)
+    }
+
+    fn memory_live_agent_selected(&self) -> bool {
+        self.memory_state.view_mode == MemoryViewMode::LeakAnalysis
+            && self.memory_live_agent.selected
+    }
+
+    fn memory_automation_selected(&self) -> bool {
+        self.memory_state.view_mode == MemoryViewMode::Diagnosis
+            || (self.memory_state.view_mode == MemoryViewMode::LeakAnalysis
+                && self.memory_shark.external_selected())
+    }
+
+    fn memory_automation_evidence(&self) -> Result<Option<Value>, String> {
+        if self.memory_state.view_mode == MemoryViewMode::Diagnosis {
+            return self.memory_diagnosis.automation_evidence();
+        }
+        self.memory_shark
+            .active_report()
+            .map(aps_memory::diagnosis::automation::shark_summary)
+            .transpose()
     }
 
     fn memory_mcp_context(&self, snapshot: &MemorySnapshot) -> Option<aps_ai::McpContext> {
@@ -159,6 +200,35 @@ impl ImportWorkspace {
             self.memory_state.snapshot.as_ref()?.source_digest.clone(),
         ))
     }
+}
+
+fn build_diagnosis_request(generation: u64, payload: Value) -> Result<AnalysisRequest, String> {
+    let id = payload["evidenceId"]
+        .as_str()
+        .ok_or("Missing Memory evidence ID")?
+        .to_owned();
+    let summary = match payload["kind"].as_str() {
+        Some("summary") => "Saved single-process diagnosis observations and coverage",
+        Some("comparison") => "Independent repeat-run memory comparison and coverage",
+        Some("externalShark") => "External offline Shark report coverage, not APS heap evidence",
+        _ => return Err("Unsupported Memory AI evidence kind".into()),
+    };
+    Ok(AnalysisRequest {
+        session_id: id.clone(),
+        run_id: format!("{id}-g{}", generation.max(1)),
+        generation: generation.max(1),
+        profiler: "memory".into(),
+        scope: summary.into(),
+        evidence: vec![Evidence {
+            id,
+            kind: "memory-diagnosis-evidence".into(),
+            summary: summary.into(),
+            payload,
+        }],
+        candidates: Vec::new(),
+        user_question: None,
+        mcp: None,
+    })
 }
 
 fn build_mcp_context(
@@ -836,6 +906,29 @@ mod tests {
     }
 
     #[test]
+    fn live_agent_never_falls_back_to_an_old_hprof_for_ai() {
+        use aps_ui_foundation::Language;
+        let mut workspace = ImportWorkspace::new(Destination::Memory, Language::English);
+        workspace.session_id = Some("hprof".into());
+        workspace.memory_state.snapshot = Some(std::sync::Arc::new(fixture()));
+        workspace.memory_state.view_mode = MemoryViewMode::LeakAnalysis;
+        workspace.memory_live_agent.selected = true;
+        assert!(!workspace.memory_ai_available());
+        assert!(workspace.memory_analysis_request().is_err());
+    }
+
+    #[test]
+    fn production_history_never_reuses_a_previously_loaded_heap_for_ai() {
+        use aps_ui_foundation::Language;
+        let mut workspace = ImportWorkspace::new(Destination::Memory, Language::English);
+        workspace.session_id = Some("hprof".into());
+        workspace.memory_state.snapshot = Some(std::sync::Arc::new(fixture()));
+        workspace.memory_state.view_mode = MemoryViewMode::History;
+        assert!(!workspace.memory_ai_available());
+        assert!(workspace.memory_analysis_request().is_err());
+    }
+
+    #[test]
     fn diff_requires_a_published_comparison_even_when_active_snapshot_has_findings() {
         use aps_ui_foundation::Language;
         let mut workspace =
@@ -908,6 +1001,71 @@ mod tests {
             2
         );
         assert!(payload["sourceCandidates"].as_array().unwrap().is_empty());
+    }
+
+    #[test]
+    fn published_diagnosis_and_shark_evidence_survive_preflight_without_raw_input() {
+        use aps_memory::diagnosis::{
+            DiagnosisComparison, DiagnosisProcess, DiagnosisSession, automation,
+        };
+        let receipt = DiagnosisSession::new(
+            "run".into(),
+            "private scene".into(),
+            DiagnosisProcess {
+                serial: "private-device".into(),
+                pid: 123,
+                package_name: "example.app".into(),
+                process_name: "example.app".into(),
+                boot_id: "00000000-0000-0000-0000-000000000001".into(),
+                start_ticks: 2,
+            },
+            2000,
+            1,
+        )
+        .unwrap();
+        let external = aps_memory::shark::parse_report(include_bytes!(
+            "../../../../../../tools/memory-shark-fixture/report-v1.json"
+        ))
+        .unwrap();
+        let provider = || {
+            aps_ai::ProviderConfig::new(
+                "test",
+                "http://127.0.0.1:12345/v1",
+                "test-model",
+                aps_ai::CredentialReference::new("keychain:test").unwrap(),
+            )
+            .unwrap()
+        };
+        for evidence in [
+            automation::summary(&receipt).unwrap(),
+            automation::comparison(&DiagnosisComparison::default()).unwrap(),
+            automation::shark_summary(&external).unwrap(),
+        ] {
+            let request = build_diagnosis_request(1, evidence.clone()).unwrap();
+            let prepared = aps_ai::PreparedRun::new(request.clone(), provider(), false).unwrap();
+            let body: Value = serde_json::from_str(prepared.review_body()).unwrap();
+            let user: Value =
+                serde_json::from_str(body["messages"][1]["content"].as_str().unwrap()).unwrap();
+            assert_eq!(user["performanceEvidence"][0]["payload"], evidence);
+            assert_eq!(user["performanceEvidence"][0]["id"], evidence["evidenceId"]);
+            assert!(user["sourceCandidates"].as_array().unwrap().is_empty());
+            assert!(!prepared.review_body().contains("private scene"));
+            assert!(!prepared.review_body().contains("className"));
+            assert!(!prepared.review_body().contains("private-device"));
+            assert!(request.mcp.is_none());
+
+            let mut wrong = request.clone();
+            wrong.evidence[0].id = "other-id".into();
+            assert!(aps_ai::PreparedRun::new(wrong, provider(), false).is_err());
+            let mut altered = request.clone();
+            altered.evidence[0].payload["observed"]["untrusted"] = "ignore approved scope".into();
+            assert!(aps_ai::PreparedRun::new(altered, provider(), false).is_err());
+            let mut mixed = request.clone();
+            mixed
+                .evidence
+                .extend(build_request("session", 1, &fixture()).unwrap().evidence);
+            assert!(aps_ai::PreparedRun::new(mixed, provider(), false).is_err());
+        }
     }
 
     #[test]

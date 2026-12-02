@@ -1,4 +1,5 @@
 //! JSON-RPC method dispatch, tool discovery, and MCP wire responses.
+use super::automated::FrozenEvidence;
 use super::comparison::comparison_args;
 use super::projection::{class_histogram, leak_findings, object_detail, snapshot_summary};
 use super::server::McpServer;
@@ -8,11 +9,12 @@ use serde_json::{Value, json};
 const PROTOCOL_VERSION: &str = "2024-11-05";
 const MAX_OUTPUT_BYTES: usize = 512 * 1024;
 
-pub(super) fn dispatch(
-    server: &mut McpServer,
-    cancel: &CancellationToken,
-    request: &Value,
-) -> Value {
+pub(super) enum Server {
+    Hprof(Box<McpServer>),
+    Frozen(FrozenEvidence),
+}
+
+pub(super) fn dispatch(server: &mut Server, cancel: &CancellationToken, request: &Value) -> Value {
     let id = request.get("id").cloned().unwrap_or(Value::Null);
     let method = request.get("method").and_then(Value::as_str).unwrap_or("");
     let result = match method {
@@ -21,7 +23,10 @@ pub(super) fn dispatch(
             "capabilities": {"tools": {"listChanged": false}},
             "serverInfo": {"name": "aps-mcp", "version": env!("CARGO_PKG_VERSION")}
         })),
-        "tools/list" => Ok(tools()),
+        "tools/list" => Ok(match server {
+            Server::Hprof(_) => tools(),
+            Server::Frozen(evidence) => evidence.tools(),
+        }),
         "tools/call" => call_tool(server, cancel, request),
         _ => Err((-32601, "method not found".to_owned())),
     };
@@ -44,7 +49,7 @@ fn tools() -> Value {
 }
 
 fn call_tool(
-    server: &mut McpServer,
+    server: &mut Server,
     cancel: &CancellationToken,
     request: &Value,
 ) -> Result<Value, (i64, String)> {
@@ -57,8 +62,25 @@ fn call_tool(
         .get("arguments")
         .cloned()
         .unwrap_or_else(|| json!({}));
-    let payload = if name == "memory_snapshot_diff" {
-        let (offset, limit) = comparison_args(&args)?;
+    let payload = match server {
+        Server::Hprof(server) => hprof_call(server, cancel, name, &args)?,
+        Server::Frozen(evidence) => evidence.call(name, &args)?,
+    };
+    let text = serde_json::to_string(&payload).map_err(|error| (-32001, error.to_string()))?;
+    if text.len() > MAX_OUTPUT_BYTES {
+        return Err((-32002, "MCP tool output exceeds the bounded budget".into()));
+    }
+    Ok(json!({"content":[{"type":"text","text":text}],"structuredContent":payload,"isError":false}))
+}
+
+fn hprof_call(
+    server: &mut McpServer,
+    cancel: &CancellationToken,
+    name: &str,
+    args: &Value,
+) -> Result<Value, (i64, String)> {
+    if name == "memory_snapshot_diff" {
+        let (offset, limit) = comparison_args(args)?;
         server.snapshot_diff(offset, limit, cancel)
     } else {
         let digest = server.current.source_digest().to_owned();
@@ -66,17 +88,12 @@ fn call_tool(
         match name {
             "memory_snapshot_summary" => snapshot_summary(session, &digest, cancel),
             "memory_leak_findings" => leak_findings(session, &digest, cancel),
-            "memory_class_histogram" => class_histogram(session, &args, cancel),
-            "memory_object_detail" => object_detail(session, &args, cancel),
+            "memory_class_histogram" => class_histogram(session, args, cancel),
+            "memory_object_detail" => object_detail(session, args, cancel),
             _ => Err("unknown memory tool".into()),
         }
     }
-    .map_err(|error| (-32001, error))?;
-    let text = serde_json::to_string(&payload).map_err(|error| (-32001, error.to_string()))?;
-    if text.len() > MAX_OUTPUT_BYTES {
-        return Err((-32002, "MCP tool output exceeds the bounded budget".into()));
-    }
-    Ok(json!({"content":[{"type":"text","text":text}],"structuredContent":payload,"isError":false}))
+    .map_err(|error| (-32001, error))
 }
 
 #[cfg(test)]

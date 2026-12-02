@@ -5,6 +5,7 @@ mod settings_ai;
 mod settings_page;
 
 use crate::notifications::{NoticeSnapshot, NoticeSource, NotificationCenter};
+use crate::source::memory_diagnosis::{BuildReceipt, OpenVerifiedMemoryField};
 use crate::{
     ai::AiWorkspace,
     benchmark::{BenchmarkWorkspace, OpenBenchmarkTrace},
@@ -15,7 +16,7 @@ use crate::{
     home_recent::{
         HistoryMutation, HistoryMutationQueue, RecentPathEntry, RecentPathStore, RecordedFeature,
     },
-    import::ImportWorkspace,
+    import::{ImportWorkspace, OpenVerifiedArtSource, OpenVerifiedNativeSource},
     inspector::{InspectorPanelVisibility, InspectorPanelsChanged, InspectorWorkspace},
     method::MethodWorkspace,
     source::SourceWorkspace,
@@ -691,6 +692,7 @@ pub struct Studio {
     ai_origin_identity: Option<String>,
     ai_generation: u64,
     ai_request_epoch: AiRequestEpoch,
+    memory_source_request_epoch: AiRequestEpoch,
     captured: Option<aps_capture::CapturedArtifact>,
     settings_page: SettingsPage,
     settings_scroll: ScrollHandle,
@@ -960,6 +962,27 @@ impl Studio {
             }),
         ];
         if let Some(memory) = imports.get(&Destination::Memory) {
+            subscriptions.push(cx.subscribe_in(
+                memory,
+                window,
+                |this, _, request: &OpenVerifiedArtSource, window, cx| {
+                    this.open_verified_art_source(request.clone(), window, cx);
+                },
+            ));
+            subscriptions.push(cx.subscribe_in(
+                memory,
+                window,
+                |this, _, request: &OpenVerifiedNativeSource, window, cx| {
+                    this.open_verified_native_source(request.clone(), window, cx);
+                },
+            ));
+            subscriptions.push(cx.subscribe_in(
+                memory,
+                window,
+                |this, _, request: &OpenVerifiedMemoryField, window, cx| {
+                    this.open_verified_memory_field(request.clone(), window, cx);
+                },
+            ));
             subscriptions.push(cx.subscribe_in(
                 memory,
                 window,
@@ -1340,6 +1363,7 @@ impl Studio {
             ai_origin_identity: None,
             ai_generation: 0,
             ai_request_epoch: AiRequestEpoch::default(),
+            memory_source_request_epoch: AiRequestEpoch::default(),
             captured: None,
             settings_page: SettingsPage::General,
             settings_scroll: ScrollHandle::new(),
@@ -1385,7 +1409,7 @@ impl Studio {
                     memory.open_home_artifact(std::path::PathBuf::from(path), cx)
                 });
                 if opened {
-                    studio.set_destination(Destination::Memory);
+                    studio.set_destination(Destination::Memory, cx);
                 }
             }
         }
@@ -1401,7 +1425,7 @@ impl Studio {
         }
         #[cfg(debug_assertions)]
         if let Some(path) = std::env::var_os("APS_RUST_OPEN_METHOD") {
-            studio.set_destination(Destination::MethodRecording);
+            studio.set_destination(Destination::MethodRecording, cx);
             studio.method.update(cx, |method, cx| {
                 method.open_debug_trace(std::path::PathBuf::from(path), cx);
             });
@@ -1411,7 +1435,7 @@ impl Studio {
         // explicit CPU source always lands on the CPU workspace.
         #[cfg(debug_assertions)]
         if let Some(path) = std::env::var_os("APS_RUST_OPEN_CPU") {
-            studio.set_destination(Destination::Cpu);
+            studio.set_destination(Destination::Cpu, cx);
             let cpu = studio.cpu.clone();
             cpu.update(cx, |cpu, cx| {
                 cpu.open_debug_source(std::path::PathBuf::from(path), cx)
@@ -1421,14 +1445,14 @@ impl Studio {
         // driving the native navigation.
         #[cfg(debug_assertions)]
         if std::env::var_os("APS_RUST_OPEN_SETTINGS_AI").is_some() {
-            studio.set_destination(Destination::Settings);
+            studio.set_destination(Destination::Settings, cx);
             studio.settings_page = SettingsPage::Ai;
         }
         // Debug-only verification seam: opens an exported frame-analysis.json
         // on launch without driving the native file picker.
         #[cfg(debug_assertions)]
         if let Some(path) = std::env::var_os("APS_RUST_OPEN_FRAME_JSON") {
-            studio.set_destination(Destination::Frame);
+            studio.set_destination(Destination::Frame, cx);
             studio.frame.update(cx, |frame, cx| {
                 frame.import_debug_analysis_json(std::path::PathBuf::from(path), cx)
             });
@@ -1437,7 +1461,7 @@ impl Studio {
         // driving the platform file picker.
         #[cfg(debug_assertions)]
         if let Some(path) = std::env::var_os("APS_RUST_OPEN_INSPECTOR") {
-            studio.set_destination(Destination::LayoutInspector);
+            studio.set_destination(Destination::LayoutInspector, cx);
             studio.inspector.update(cx, |inspector, cx| {
                 inspector.open_debug_archive(std::path::PathBuf::from(path), cx)
             });
@@ -1484,7 +1508,7 @@ impl Studio {
         }
         #[cfg(debug_assertions)]
         if let Some(serial) = std::env::var_os("APS_RUST_INSPECTOR_CAPTURE") {
-            studio.set_destination(Destination::LayoutInspector);
+            studio.set_destination(Destination::LayoutInspector, cx);
             let serial = serial.to_string_lossy().into_owned();
             cx.spawn(async move |this, cx| {
                 cx.background_executor()
@@ -1564,11 +1588,305 @@ impl Studio {
         _window: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.set_destination(Destination::SourceWorkspaces);
+        self.set_destination(Destination::SourceWorkspaces, cx);
         self.source.update(cx, |source, cx| {
             source.navigate_to_symbol(symbol, resource, cx)
         });
         cx.notify();
+    }
+
+    fn memory_source_request_current(
+        &self,
+        epoch: u64,
+        request: &OpenVerifiedMemoryField,
+        cx: &Context<Self>,
+    ) -> bool {
+        self.memory_source_request_epoch
+            .accepts(epoch, Destination::Memory, self.destination)
+            && self
+                .imports
+                .get(&Destination::Memory)
+                .and_then(|memory| {
+                    memory
+                        .read(cx)
+                        .diagnosis_field_request(&request.declaring_class, &request.field_name)
+                })
+                .as_ref()
+                == Some(request)
+    }
+
+    fn open_verified_native_source(
+        &mut self,
+        request: OpenVerifiedNativeSource,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Ok(epoch) = self.memory_source_request_epoch.begin() else {
+            return;
+        };
+        let is_current =
+            move |studio: &Self, request: &OpenVerifiedNativeSource, cx: &Context<Self>| {
+                studio.memory_source_request_epoch.accepts(
+                    epoch,
+                    Destination::Memory,
+                    studio.destination,
+                ) && studio
+                    .imports
+                    .get(&Destination::Memory)
+                    .is_some_and(|memory| memory.read(cx).native_source_request_is_current(request))
+            };
+        if !is_current(self, &request, cx) {
+            return;
+        }
+        let chinese = self.settings.language.resolved() == Language::SimplifiedChinese;
+        let resolver = self.source.read(cx).native_source_resolver();
+        let picker = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(
+                if chinese {
+                    "选择受信任的 Native 源码凭证"
+                } else {
+                    "Choose a trusted Native source receipt"
+                }
+                .into(),
+            ),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = match picker.await {
+                Ok(Ok(Some(paths))) if paths.len() == 1 => {
+                    let path = paths[0].clone();
+                    let evidence = request.evidence.clone();
+                    cx.background_executor()
+                        .spawn(async move { resolver.resolve(&path, &evidence) })
+                        .await
+                }
+                Ok(Err(error)) => Err(error.to_string()),
+                _ => return,
+            };
+            let _ = this.update_in(cx, |studio, _, cx| {
+                if !is_current(studio, &request, cx) {
+                    return;
+                }
+                studio.memory_source_request_epoch.cancel();
+                match result {
+                    Ok(location) => {
+                        studio.set_destination(Destination::SourceWorkspaces, cx);
+                        studio.source.update(cx, |source, cx| {
+                            source.navigate_to_verified_memory_source(location, cx)
+                        });
+                    }
+                    Err(error) => {
+                        studio.notice = Some(format!(
+                            "{}: {error}",
+                            if chinese {
+                                "无法验证 Native 源码位置"
+                            } else {
+                                "Could not verify Native source"
+                            }
+                        ));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn open_verified_art_source(
+        &mut self,
+        request: OpenVerifiedArtSource,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Ok(epoch) = self.memory_source_request_epoch.begin() else {
+            return;
+        };
+        let current = move |studio: &Self, request: &OpenVerifiedArtSource, cx: &Context<Self>| {
+            studio.memory_source_request_epoch.accepts(
+                epoch,
+                Destination::Memory,
+                studio.destination,
+            ) && studio
+                .imports
+                .get(&Destination::Memory)
+                .is_some_and(|memory| memory.read(cx).art_source_request_is_current(request))
+        };
+        if !current(self, &request, cx) {
+            return;
+        }
+        let chinese = self.settings.language.resolved() == Language::SimplifiedChinese;
+        let resolver = self.source.read(cx).art_source_resolver();
+        let picker = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(
+                if chinese {
+                    "选择受信任的 ART 构建凭证"
+                } else {
+                    "Choose a trusted ART build receipt"
+                }
+                .into(),
+            ),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let result = match picker.await {
+                Ok(Ok(Some(paths))) if paths.len() == 1 => {
+                    let path = paths[0].clone();
+                    let evidence = request.evidence.clone();
+                    cx.background_executor()
+                        .spawn(async move { resolver.resolve(&path, &evidence) })
+                        .await
+                }
+                Ok(Err(error)) => Err(error.to_string()),
+                _ => return,
+            };
+            let _ = this.update_in(cx, |studio, _, cx| {
+                if !current(studio, &request, cx) {
+                    return;
+                }
+                studio.memory_source_request_epoch.cancel();
+                match result {
+                    Ok(location) => {
+                        studio.set_destination(Destination::SourceWorkspaces, cx);
+                        studio.source.update(cx, |source, cx| {
+                            source.navigate_to_verified_art_method(
+                                request.evidence.method.clone(),
+                                location,
+                                cx,
+                            )
+                        });
+                    }
+                    Err(error) => {
+                        let message = if chinese {
+                            "无法验证 ART 方法"
+                        } else {
+                            "Could not verify ART method"
+                        };
+                        studio.notice = Some(format!("{message}: {error}"));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
+    }
+
+    fn open_verified_memory_field(
+        &mut self,
+        request: OpenVerifiedMemoryField,
+        window: &mut Window,
+        cx: &mut Context<Self>,
+    ) {
+        let Ok(epoch) = self.memory_source_request_epoch.begin() else {
+            return;
+        };
+        if !self.memory_source_request_current(epoch, &request, cx) {
+            return;
+        }
+        let language = self.settings.language.resolved();
+        let chinese = language == Language::SimplifiedChinese;
+        let resolver = self.source.read(cx).memory_field_resolver();
+        let picker = cx.prompt_for_paths(PathPromptOptions {
+            files: true,
+            directories: false,
+            multiple: false,
+            prompt: Some(
+                if chinese {
+                    "选择受信任的本地构建凭证"
+                } else {
+                    "Choose a trusted local build receipt"
+                }
+                .into(),
+            ),
+        });
+        cx.spawn_in(window, async move |this, cx| {
+            let receipt = match picker.await {
+                Ok(Ok(Some(paths))) if paths.len() == 1 => {
+                    let path = paths[0].clone();
+                    let request = request.clone();
+                    cx.background_executor()
+                        .spawn(async move {
+                            let receipt = BuildReceipt::read(&path)?;
+                            receipt.verify_capture(&request)?;
+                            Ok::<_, String>(receipt)
+                        })
+                        .await
+                }
+                Ok(Err(error)) => Err(error.to_string()),
+                _ => return,
+            };
+            let result = match receipt {
+                Err(error) => Err(error),
+                Ok(receipt) => {
+                    let mapping_path = if receipt.needs_mapping() {
+                        let picker = this
+                            .update_in(cx, |studio, _, cx| {
+                                studio
+                                    .memory_source_request_current(epoch, &request, cx)
+                                    .then(|| {
+                                        cx.prompt_for_paths(PathPromptOptions {
+                                            files: true,
+                                            directories: false,
+                                            multiple: false,
+                                            prompt: Some(
+                                                if chinese {
+                                                    "选择凭证对应的 mapping.txt"
+                                                } else {
+                                                    "Choose the receipt's mapping.txt"
+                                                }
+                                                .into(),
+                                            ),
+                                        })
+                                    })
+                            })
+                            .ok()
+                            .flatten();
+                        let Some(picker) = picker else { return };
+                        match picker.await {
+                            Ok(Ok(Some(paths))) if paths.len() == 1 => Some(paths[0].clone()),
+                            _ => return,
+                        }
+                    } else {
+                        None
+                    };
+                    let request = request.clone();
+                    cx.background_executor()
+                        .spawn(async move {
+                            resolver.resolve(&receipt, &request, mapping_path.as_deref())
+                        })
+                        .await
+                }
+            };
+            let _ = this.update_in(cx, |studio, _, cx| {
+                if !studio.memory_source_request_current(epoch, &request, cx) {
+                    return;
+                }
+                studio.memory_source_request_epoch.cancel();
+                match result {
+                    Ok(field) => {
+                        studio.set_destination(Destination::SourceWorkspaces, cx);
+                        studio.source.update(cx, |source, cx| {
+                            source.navigate_to_verified_memory_field(field, cx)
+                        });
+                    }
+                    Err(error) => {
+                        studio.notice = Some(format!(
+                            "{}: {error}",
+                            if chinese {
+                                "无法验证字段源码位置"
+                            } else {
+                                "Could not verify field source"
+                            }
+                        ));
+                    }
+                }
+                cx.notify();
+            });
+        })
+        .detach();
     }
 
     pub(crate) fn prepare_ai(&mut self, window: &mut Window, cx: &mut Context<Self>) {
@@ -1790,7 +2108,7 @@ impl Studio {
                 });
                 self.ai_origin = Some(origin);
                 self.ai_origin_identity = origin_identity;
-                self.set_destination(Destination::Ai);
+                self.set_destination(Destination::Ai, cx);
                 self.notice = None;
             }
             Err(error) => self.notice = Some(error),
@@ -1973,7 +2291,7 @@ impl Studio {
     fn open_capture_settings(&mut self, section: u8, cx: &mut Context<Self>) {
         let _ = section;
         self.settings_page = SettingsPage::Simpleperf;
-        self.set_destination(Destination::Settings);
+        self.set_destination(Destination::Settings, cx);
         self.refresh_route_menus(cx);
         cx.notify();
     }
@@ -2033,7 +2351,7 @@ impl Studio {
         }
     }
     fn open_cpu(&mut self, _: &OpenProfile, _: &mut Window, cx: &mut Context<Self>) {
-        self.set_destination(Destination::Cpu);
+        self.set_destination(Destination::Cpu, cx);
         self.cpu.update(cx, |cpu, cx| cpu.pick_file(cx));
         cx.notify();
     }
@@ -2044,7 +2362,7 @@ impl Studio {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.set_destination(Destination::LayoutInspector);
+        self.set_destination(Destination::LayoutInspector, cx);
         self.refresh_inspector_recent(cx);
         self.inspector
             .update(cx, |inspector, cx| inspector.pick(cx));
@@ -2053,21 +2371,21 @@ impl Studio {
 
     fn enter_inspector_for_action(&mut self, cx: &mut Context<Self>) {
         let entering = self.destination != Destination::LayoutInspector;
-        self.set_destination(Destination::LayoutInspector);
+        self.set_destination(Destination::LayoutInspector, cx);
         if entering {
             self.refresh_inspector_recent(cx);
         }
     }
 
     fn open_settings(&mut self, _: &OpenSettings, _: &mut Window, cx: &mut Context<Self>) {
-        self.set_destination(Destination::Settings);
+        self.set_destination(Destination::Settings, cx);
         cx.notify();
     }
 
     /// Opens the AI settings page from a profiler page action button.
     pub(crate) fn open_ai_settings(&mut self, _: &mut Window, cx: &mut Context<Self>) {
         self.settings_page = SettingsPage::Ai;
-        self.set_destination(Destination::Settings);
+        self.set_destination(Destination::Settings, cx);
         cx.notify();
     }
 
@@ -2078,7 +2396,7 @@ impl Studio {
         _: &mut Window,
         cx: &mut Context<Self>,
     ) {
-        self.set_destination(Destination::SourceWorkspaces);
+        self.set_destination(Destination::SourceWorkspaces, cx);
         self.source.update(cx, |source, cx| {
             source.open_candidate_hex(&candidate_id, cx)
         });
@@ -2116,7 +2434,7 @@ impl Studio {
     }
 
     fn open_ai_workspace(&mut self, _: &OpenAiWorkspace, _: &mut Window, cx: &mut Context<Self>) {
-        self.set_destination(Destination::Ai);
+        self.set_destination(Destination::Ai, cx);
         cx.notify();
     }
 
@@ -2348,7 +2666,7 @@ impl Studio {
             ShellMenu::OpenSettings => self.open_settings(&OpenSettings, window, cx),
             ShellMenu::SettingsTab(page) => {
                 self.select_settings_page(page);
-                self.set_destination(Destination::Settings);
+                self.set_destination(Destination::Settings, cx);
             }
         }
         self.refresh_route_menus(cx);
@@ -2534,8 +2852,15 @@ impl Studio {
         });
     }
 
-    fn set_destination(&mut self, destination: Destination) {
+    fn set_destination(&mut self, destination: Destination, cx: &mut Context<Self>) {
+        if self.destination == Destination::Memory
+            && destination != Destination::Memory
+            && let Some(memory) = self.imports.get(&Destination::Memory)
+        {
+            memory.update(cx, |memory, cx| memory.stop_memory_live_agent(cx));
+        }
         self.ai_request_epoch.cancel();
+        self.memory_source_request_epoch.cancel();
         self.destination = destination;
     }
 
@@ -2555,7 +2880,7 @@ impl Studio {
         self.select_settings_page(settings_page);
         let entering_home = destination == Destination::Home && self.destination != destination;
         let route = destination;
-        self.set_destination(destination);
+        self.set_destination(destination, cx);
         self.refresh_route_menus(cx);
         if destination == Destination::LayoutInspector {
             self.refresh_inspector_recent(cx);
@@ -2576,7 +2901,10 @@ impl Studio {
     }
 
     fn select_settings_page(&mut self, page: SettingsPage) {
-        if matches!(page, SettingsPage::LayoutInspector | SettingsPage::UserGuide) {
+        if matches!(
+            page,
+            SettingsPage::LayoutInspector | SettingsPage::UserGuide
+        ) {
             self.settings_scroll.set_offset(point(px(0.), px(0.)));
         }
         self.settings_page = page;
@@ -3456,7 +3784,7 @@ impl Render for Studio {
                                     )
                                     .on_click(cx.listener(
                                         |this, _, _, cx| {
-                                            this.set_destination(Destination::Ai);
+                                            this.set_destination(Destination::Ai, cx);
                                             cx.notify();
                                         },
                                     )),
@@ -3500,7 +3828,7 @@ impl Render for Studio {
                                         )
                                         .on_click(
                                             cx.listener(|this, _, _, cx| {
-                                                this.set_destination(Destination::Settings);
+                                                this.set_destination(Destination::Settings, cx);
                                                 cx.notify();
                                             }),
                                         ),

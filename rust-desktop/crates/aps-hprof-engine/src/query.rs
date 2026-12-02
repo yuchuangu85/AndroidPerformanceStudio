@@ -887,7 +887,7 @@ impl Engine {
         if traversal.depth[node as usize] == NONE {
             return Ok(Value::List(Vec::new()));
         }
-        if traversal.depth[node as usize] as usize > crate::wire::MAX_VALUES / 4 - 1 {
+        if traversal.depth[node as usize] as usize > crate::wire::MAX_VALUES / 6 - 1 {
             return Err("reference chain exceeds protocol value budget".into());
         }
         let mut remaining = crate::wire::MAX_FRAME - 1024;
@@ -895,12 +895,10 @@ impl Engine {
         let mut current = node;
         while traversal.predecessor[current as usize] != NONE {
             let source = traversal.predecessor[current as usize];
-            let name = self.analysis.graph.field_name(
-                &self.heap,
-                source,
-                traversal.slot[current as usize],
-            )?;
-            let row = self.reference(&name, current);
+            let slot = traversal.slot[current as usize];
+            let name = self.analysis.graph.field_name(&self.heap, source, slot)?;
+            let owner = self.reference_field_owner(source, slot);
+            let row = self.reference(&name, current, owner);
             remaining = remaining
                 .checked_sub(crate::wire::encode(&row)?.len())
                 .ok_or("reference chain exceeds 32 MiB; chain is not truncated")?;
@@ -911,12 +909,43 @@ impl Engine {
             reversed.push(self.reference(
                 &format!("GC Root ({})", self.heap.roots[root].kind),
                 current,
+                None,
             ));
         }
         reversed.reverse();
         Ok(Value::List(reversed))
     }
-    fn reference(&self, name: &str, target: u32) -> Value {
+    fn reference_field_owner(&self, source: u32, slot: u32) -> Option<&str> {
+        let Some(object) = self.heap.objects.get(source as usize) else {
+            return self
+                .heap
+                .classes
+                .get(source as usize - self.heap.objects.len())
+                .filter(|class| {
+                    class
+                        .static_fields
+                        .get(slot as usize)
+                        .is_some_and(|field| field.ty == 2)
+                })
+                .map(|class| class.name.as_str());
+        };
+        if !matches!(object.kind, ObjectKind::Instance) {
+            return None;
+        }
+        let mut id = object.class_id;
+        let mut slot = slot as usize;
+        let mut seen = HashSet::new();
+        while id != 0 && seen.insert(id) {
+            let class = self.heap.classes.get(*self.heap.class_by_id.get(&id)?)?;
+            if let Some(field) = class.fields.get(slot) {
+                return (field.ty == 2).then_some(class.name.as_str());
+            }
+            slot -= class.fields.len();
+            id = class.super_id;
+        }
+        None
+    }
+    fn reference(&self, name: &str, target: u32, owner: Option<&str>) -> Value {
         Value::map([
             ("fieldName", name.into()),
             (
@@ -924,6 +953,10 @@ impl Engine {
                 Value::Int(id_of(&self.heap, target) as i64),
             ),
             ("targetClassName", self.group_name(target).into()),
+            (
+                "declaringClassName",
+                owner.map(|name| name.replace('/', ".")).into(),
+            ),
         ])
     }
     fn inbound(&self, target: u32) -> Result<Value, String> {

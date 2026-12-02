@@ -542,6 +542,60 @@ impl ImportWorkspace {
 
         // References tab: 28 dp Show nearest GC root only toggle row.
         if references_tab {
+            let lang = self.language.resolved();
+            let zh = lang == Language::SimplifiedChinese;
+            // The chain is from GC Root to the selected instance. Only the
+            // observed direct holding edge is eligible; never use the runtime
+            // class as a substitute for the HPROF declaring class.
+            if let Some(edge) = detail
+                .reference_chain
+                .last()
+                .filter(|edge| edge.object_id == detail.object_id)
+                && let (Some(class), Some(field)) = (&edge.declaring_class_name, &edge.field_name)
+            {
+                let field = field.strip_prefix("static ").unwrap_or(field);
+                let request = self.diagnosis_field_request(class, field);
+                let label = if zh {
+                    "定位持有字段源码"
+                } else {
+                    "Locate holding field"
+                };
+                let tooltip = if request.is_some() {
+                    if zh {
+                        "选择与设备 APK、源码快照及映射匹配的构建回执"
+                    } else {
+                        "Select the build receipt matching installed APKs, source and mapping"
+                    }
+                } else if zh {
+                    "仅已验证 APK 的诊断快照支持精确跳转"
+                } else {
+                    "Exact navigation requires a diagnosis snapshot with verified APK evidence"
+                };
+                panel = panel.child(
+                    div()
+                        .flex()
+                        .items_center()
+                        .gap_2()
+                        .child(studio::supporting(format!("{class}.{field}"), colors))
+                        .child(
+                            super::widgets::toolbar_button(
+                                "memory-source-holding-field",
+                                label,
+                                request.is_some(),
+                                false,
+                                colors,
+                            )
+                            .tooltip(tooltip)
+                            .on_click(cx.listener(
+                                move |_, _, _, cx| {
+                                    if let Some(request) = request.clone() {
+                                        cx.emit(request);
+                                    }
+                                },
+                            )),
+                        ),
+                );
+            }
             let weak = entity.downgrade();
             let checked = nearest_only;
             panel = panel.child(
@@ -1904,6 +1958,7 @@ mod tests {
             object_id: 42,
             class_name: "sample.Target".into(),
             reference_chain: vec![aps_memory::ObjectReference {
+                declaring_class_name: None,
                 field_name: Some("root".into()),
                 root_kind: None,
                 object_id: 4,
@@ -2079,6 +2134,7 @@ mod tests {
                 },
             ],
             reference_chain: vec![aps_memory::ObjectReference {
+                declaring_class_name: None,
                 field_name: None,
                 root_kind: None,
                 object_id: 7,
@@ -2585,6 +2641,7 @@ mod tests {
             object_id: 42,
             class_name: "sample.Target".into(),
             reference_chain: vec![aps_memory::ObjectReference {
+                declaring_class_name: None,
                 field_name: Some("root".into()),
                 root_kind: None,
                 object_id: 4,

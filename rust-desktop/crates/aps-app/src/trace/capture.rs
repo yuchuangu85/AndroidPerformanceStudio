@@ -162,6 +162,8 @@ impl CaptureTemplate {
                 .into_iter()
                 .collect(),
             Self::MemoryProfile => [
+                CpuScheduling,
+                FilesystemIo,
                 NativeHeap,
                 KernelMeminfo,
                 Vmstat,
@@ -625,6 +627,13 @@ struct DataSource {
 const PROCESS_METADATA_BUFFER: u32 = 1;
 const PROCESS_METADATA_BUFFER_SIZE_KB: u32 = 2_048;
 
+const MEMORY_PROFILE_RECLAIM_EVENTS: &[&str] = &[
+    "vmscan/mm_vmscan_direct_reclaim_begin",
+    "vmscan/mm_vmscan_direct_reclaim_end",
+    "vmscan/mm_vmscan_kswapd_wake",
+    "vmscan/mm_vmscan_kswapd_sleep",
+];
+
 const SYS_STATS_PROBES: [Probe; 4] = [
     Probe::CpuUsage,
     Probe::CpuFrequency,
@@ -666,6 +675,15 @@ fn build_config_text(config: &CaptureConfig) -> String {
                 .map(|event| (*event).to_owned())
         })
         .collect();
+    if config.template == CaptureTemplate::MemoryProfile
+        && probes.contains(&Probe::HighFrequencyMemory)
+    {
+        ftrace_events.extend(
+            MEMORY_PROFILE_RECLAIM_EVENTS
+                .iter()
+                .map(|event| (*event).into()),
+        );
+    }
     ftrace_events.extend(extra_ftrace_events);
     dedup_preserving_order(&mut ftrace_events);
 
@@ -5079,6 +5097,8 @@ fi
             (
                 CaptureTemplate::MemoryProfile,
                 &[
+                    CpuScheduling,
+                    FilesystemIo,
                     NativeHeap,
                     KernelMeminfo,
                     Vmstat,
@@ -5220,6 +5240,22 @@ fi
         assert!(text.contains("meminfo_period_ms: 1000"));
         assert!(text.contains("name: \"android.heapprofd\""));
         assert!(text.contains("process_cmdline: \"com.example.app\""));
+        for event in [
+            "sched/sched_switch",
+            "sched/sched_blocked_reason",
+            "block/block_rq_issue",
+            "block/block_rq_complete",
+        ]
+        .into_iter()
+        .chain(MEMORY_PROFILE_RECLAIM_EVENTS.iter().copied())
+        {
+            assert!(text.contains(&format!("ftrace_events: \"{event}\"")));
+        }
+        let mut custom = CaptureConfig::new(CaptureTemplate::Custom);
+        custom.enabled_probes = Some([Probe::HighFrequencyMemory].into_iter().collect());
+        assert!(!build_config_text(&custom).contains("vmscan/"));
+        config.enabled_probes = Some([Probe::ProcessStats].into_iter().collect());
+        assert!(!build_config_text(&config).contains("vmscan/"));
     }
 
     #[::core::prelude::v1::test]

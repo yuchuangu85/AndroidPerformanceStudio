@@ -1,0 +1,27 @@
+{
+  "format": "aps-memory-play-history",
+  "schemaVersion": 1,
+  "source": "play-developer-reporting-v1beta1",
+  "aggregationPeriod": "DAILY",
+  "timeZone": "America/Los_Angeles",
+  "userCohort": "OS_PUBLIC",
+  "query": {
+    "package": "com.example.app",
+    "start": "2026-11-25",
+    "end": "2026-11-28",
+    "metric": "lmk",
+    "dimensions": ["versionCode", "apiLevel", "deviceModel"]
+  },
+  "rows": [
+    {
+      "date": "2026-11-25",
+      "dimensions": {"versionCode": "100", "apiLevel": "35", "deviceModel": "sample/test"},
+      "metrics": {"userPerceivedLmkRate": "0.015", "distinctUsers": "100"}
+    },
+    {
+      "date": "2026-11-27",
+      "dimensions": {"versionCode": "101", "apiLevel": "35", "deviceModel": "sample/test"},
+      "metrics": {"userPerceivedLmkRate": "0", "distinctUsers": "100"}
+    }
+  ]
+}

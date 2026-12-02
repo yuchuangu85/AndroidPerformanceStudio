@@ -112,11 +112,7 @@ impl ImportWorkspace {
         let title = page_title(
             language.text(TextKey::MemoryAppBitmapDumpView),
             language.text(TextKey::MemoryPageBitmapDumpNoSession),
-            vec![self.capture_action(
-                super::advanced::AdvancedMemoryKind::Bitmap,
-                colors,
-                cx,
-            )],
+            vec![self.capture_action(super::advanced::AdvancedMemoryKind::Bitmap, colors, cx)],
             colors,
         );
 
@@ -167,7 +163,8 @@ impl ImportWorkspace {
             );
         }
 
-        let mut root = studio::page_fill(colors).id("memory-bitmaps-page")
+        let mut root = studio::page_fill(colors)
+            .id("memory-bitmaps-page")
             .child(title)
             .child(summary);
         if rows.is_empty() {
@@ -277,18 +274,25 @@ impl ImportWorkspace {
 
     pub(super) fn render_memory_native_heap(
         &mut self,
+        window: &mut Window,
         colors: &StudioColors,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        self.render_advanced_heap(super::advanced::AdvancedMemoryKind::Native, colors, cx)
+        self.render_advanced_heap(
+            super::advanced::AdvancedMemoryKind::Native,
+            window,
+            colors,
+            cx,
+        )
     }
 
     pub(super) fn render_memory_art_samples(
         &mut self,
+        window: &mut Window,
         colors: &StudioColors,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        self.render_advanced_heap(super::advanced::AdvancedMemoryKind::Art, colors, cx)
+        self.render_advanced_heap(super::advanced::AdvancedMemoryKind::Art, window, colors, cx)
     }
 }
 

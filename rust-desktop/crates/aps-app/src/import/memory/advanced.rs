@@ -2,14 +2,22 @@
 //! from Java snapshot tabs: a heapprofd trace is never published as an HPROF.
 use super::super::*;
 use super::{capture::transport, state::MemoryViewMode, widgets::toolbar_button};
+mod callstack;
+mod impact;
 use crate::import_timing::ImportTiming;
 use aps_contracts::SourceDigest;
-use aps_memory::bitmap::{BitmapDumpComparison, compare_bitmap_dumps};
+use aps_memory::bitmap::{
+    BitmapCaptureProvenance, BitmapComparisonBlocked, BitmapDumpComparison,
+    PNG_CAPTURE_CONFIGURATION, compare_bitmap_dumps,
+};
 use aps_perfetto::{
     TraceSession,
-    heap_profile::{HeapProfileKind, HeapProfilePage},
+    heap_profile::{HeapProfileKind, HeapProfilePage, HeapProfileWindow},
 };
 use aps_platform::TempWorkspace;
+pub(crate) use callstack::{OpenVerifiedArtSource, OpenVerifiedNativeSource};
+pub(super) use impact::MemoryImpactUi;
+pub(super) use impact::archive_root as retest_archive_root;
 use std::{
     io::Write,
     sync::{
@@ -68,19 +76,29 @@ pub(super) struct HeapDataset {
     pub session: Arc<TraceSession>,
     pub page: HeapProfilePage,
     pub pid: Option<u32>,
+    bounds: Option<HeapProfileWindow>,
+    upid: Option<u64>,
     import_timing: ImportTiming,
     _capture: Option<Arc<transport::CapturedTrace>>,
 }
 pub(in crate::import) struct BitmapDataset {
     pub dump: aps_memory::bitmap::BitmapDump,
-    /// Content comparison with the previous bitmap dump, when one exists.
-    pub comparison: Option<Arc<BitmapDumpComparison>>,
+    provenance: Option<BitmapCaptureProvenance>,
+    /// Result of comparing with the previous dump, including a blocked reason.
+    comparison: Option<Result<BitmapDumpComparison, BitmapComparisonBlocked>>,
+    previous_digest: Option<String>,
     /// Optional PSS sample taken around the dump; never inferred from images.
     pub memory: Option<transport::ProcessMemory>,
     import_timing: ImportTiming,
     _images: TempWorkspace,
     _capture: Option<Arc<transport::CapturedHeap>>,
 }
+impl BitmapDataset {
+    pub(super) fn verified_comparison(&self) -> Option<&BitmapDumpComparison> {
+        self.comparison.as_ref()?.as_ref().ok()
+    }
+}
+
 #[derive(Default)]
 pub(in crate::import) struct AdvancedMemoryUi {
     native: Option<Arc<HeapDataset>>,
@@ -89,6 +107,7 @@ pub(in crate::import) struct AdvancedMemoryUi {
     selected_image: usize,
     /// Keeps the thumbnail gallery at the top for every newly captured dump.
     bitmap_scroll: ScrollHandle,
+    stack: callstack::StackUi,
 }
 impl AdvancedMemoryUi {
     fn heap(&self, kind: AdvancedMemoryKind) -> Option<&Arc<HeapDataset>> {
@@ -136,6 +155,7 @@ fn load_trace(
         TraceSession::open(locate_trace_processor(cancel)?, &path, cancel)
             .map_err(|e| UiText::from(e.to_string()))?,
     );
+    let bounds = session.heap_profile_window(cancel).unwrap_or(None);
     let page = session
         .heap_profile(kind.profile(), pid, 0, 100, cancel)
         .map_err(|e| UiText::from(e.to_string()))?;
@@ -144,6 +164,8 @@ fn load_trace(
         session,
         page,
         pid,
+        bounds,
+        upid: None,
         import_timing: ImportTiming::completed(started),
         _capture: capture,
     })
@@ -165,7 +187,9 @@ fn load_bitmap(
     )?;
     Ok(BitmapDataset {
         dump,
+        provenance: None,
         comparison: None,
+        previous_digest: None,
         memory,
         import_timing: ImportTiming::completed(started),
         _images: images,
@@ -200,7 +224,15 @@ impl ImportWorkspace {
         timing.and_then(|timing| timing.text(self.language))
     }
     pub(super) fn advanced_memory_ready(&self) -> bool {
+        self.advanced_memory_ready_for(AdvancedMemoryKind::Art)
+    }
+
+    fn advanced_memory_ready_for(&self, kind: AdvancedMemoryKind) -> bool {
         self.kind == Destination::Memory
+            && (!self.diagnosis_is_active()
+                || (kind == AdvancedMemoryKind::Bitmap
+                    && !self.diagnosis_heap_unavailable()
+                    && self.bitmap_diagnosis_context().is_some()))
             && !self.busy
             && !self.export_busy
             && !self.memory_state.loading
@@ -235,8 +267,18 @@ impl ImportWorkspace {
         }
         self.cancel_work(cx);
         match self.memory_state.view_mode {
-            MemoryViewMode::NativeHeap => self.memory_advanced.native = None,
-            MemoryViewMode::SampledArt => self.memory_advanced.art = None,
+            MemoryViewMode::NativeHeap => {
+                self.memory_advanced
+                    .stack
+                    .invalidate(AdvancedMemoryKind::Native);
+                self.memory_advanced.native = None;
+            }
+            MemoryViewMode::SampledArt => {
+                self.memory_advanced
+                    .stack
+                    .invalidate(AdvancedMemoryKind::Art);
+                self.memory_advanced.art = None;
+            }
             MemoryViewMode::BitmapDump => self.memory_advanced.bitmap = None,
             _ => {}
         }
@@ -249,7 +291,7 @@ impl ImportWorkspace {
         kind: AdvancedMemoryKind,
         cx: &mut Context<Self>,
     ) {
-        if !self.advanced_memory_ready() {
+        if !self.advanced_memory_ready_for(kind) {
             self.notice = Some(TextKey::MemoryPageCaptureSelectTarget.into());
             cx.notify();
             return;
@@ -278,7 +320,7 @@ impl ImportWorkspace {
         self.notice = None;
         self.memory_state.error = None;
         self.memory_state.notice = None;
-        self.memory_state.view_mode = kind.view();
+        self.memory_set_view_mode(kind.view(), cx);
         self.memory_state.loading_message = Some(
             self.language
                 .text(if kind == AdvancedMemoryKind::Bitmap {
@@ -291,6 +333,9 @@ impl ImportWorkspace {
         let task_target = target.clone();
         let bitmap_progress =
             (kind == AdvancedMemoryKind::Bitmap).then(transport::BitmapCaptureProgress::default);
+        let bitmap_context = bitmap_progress
+            .as_ref()
+            .and_then(|_| self.bitmap_diagnosis_context());
         let task_progress = bitmap_progress.clone();
         let work = cx.background_executor().spawn(async move {
             match kind {
@@ -376,13 +421,38 @@ impl ImportWorkspace {
             .detach();
         }
         cx.spawn(async move |this, cx| {
-            let result: Result<Loaded, UiText> = work.await;
+            let mut result: Result<Loaded, UiText> = work.await;
             this.update(cx, |this, cx| {
                 // This run owns the one capture slot until it publishes or the
                 // workspace cancels it; a stale result must not reset a newer run.
                 if this.generation != generation || this.memory_capture.target() != Some(&target) {
                     loaded.store(true, Ordering::Release);
                     return;
+                }
+                if let Ok(Loaded::Bitmap(data)) = &mut result
+                    && let Some(capture) = &data._capture
+                {
+                    let process = aps_memory::diagnosis::DiagnosisProcess {
+                        serial: capture.target.serial.clone(),
+                        pid: capture.target.pid,
+                        package_name: capture.target.package_name.clone(),
+                        process_name: capture.target.process_name.clone(),
+                        boot_id: capture.boot_id.clone(),
+                        start_ticks: capture.start_ticks,
+                    };
+                    // Require the same diagnosis phase for the entire capture,
+                    // and independently match the actual captured instance.
+                    let phase = bitmap_context
+                        .filter(|context| {
+                            context.0 == process
+                                && this.bitmap_diagnosis_context().as_ref() == Some(context)
+                        })
+                        .map(|(_, phase)| phase);
+                    data.provenance = Some(BitmapCaptureProvenance {
+                        process,
+                        phase,
+                        configuration: PNG_CAPTURE_CONFIGURATION,
+                    });
                 }
                 this.memory_capture.in_progress = false;
                 loaded.store(true, Ordering::Release);
@@ -404,12 +474,13 @@ impl ImportWorkspace {
         match result {
             Ok(Loaded::Heap(data)) => {
                 self.memory_capture.in_progress = false;
+                self.memory_advanced.stack.invalidate(kind);
                 if kind == AdvancedMemoryKind::Art {
                     self.memory_advanced.art = Some(Arc::new(data));
                 } else {
                     self.memory_advanced.native = Some(Arc::new(data));
                 }
-                self.memory_state.view_mode = kind.view();
+                self.memory_set_view_mode(kind.view(), cx);
                 self.notice = Some(TextKey::MemoryLivePublished.into());
             }
             Ok(Loaded::Bitmap(data)) => {
@@ -417,17 +488,21 @@ impl ImportWorkspace {
                 // capture slot keeps this run and ends on the completed dump.
                 let mut data = data;
                 self.memory_capture.in_progress = false;
-                data.comparison = self
-                    .memory_advanced
-                    .bitmap
-                    .as_ref()
-                    .map(|previous| Arc::new(compare_bitmap_dumps(&previous.dump, &data.dump)));
+                if let Some(previous) = self.memory_advanced.bitmap.as_ref() {
+                    data.previous_digest = Some(previous.dump.source_digest.clone());
+                    data.comparison = Some(compare_bitmap_dumps(
+                        &previous.dump,
+                        &data.dump,
+                        previous.provenance.as_ref(),
+                        data.provenance.as_ref(),
+                    ));
+                }
                 self.memory_advanced.bitmap = Some(Arc::new(data));
                 self.memory_advanced.selected_image = 0;
                 self.memory_advanced
                     .bitmap_scroll
                     .set_offset(point(px(0.), px(0.)));
-                self.memory_state.view_mode = MemoryViewMode::BitmapDump;
+                self.memory_set_view_mode(MemoryViewMode::BitmapDump, cx);
                 let dump = &self
                     .memory_advanced
                     .bitmap
@@ -533,6 +608,20 @@ impl ImportWorkspace {
         offset: usize,
         cx: &mut Context<Self>,
     ) {
+        let Some(data) = self.memory_advanced.heap(kind) else {
+            return;
+        };
+        self.query_advanced_memory(kind, offset, data.upid, data.page.window, cx);
+    }
+
+    fn query_advanced_memory(
+        &mut self,
+        kind: AdvancedMemoryKind,
+        offset: usize,
+        upid: Option<u64>,
+        window: Option<HeapProfileWindow>,
+        cx: &mut Context<Self>,
+    ) {
         if self.busy || self.export_busy {
             return;
         }
@@ -548,9 +637,15 @@ impl ImportWorkspace {
         self.error = None;
         let task_data = data.clone();
         let work = cx.background_executor().spawn(async move {
-            task_data
-                .session
-                .heap_profile(kind.profile(), task_data.pid, offset, 100, &cancel)
+            task_data.session.heap_profile_in_window(
+                kind.profile(),
+                task_data.pid,
+                upid,
+                window,
+                offset,
+                100,
+                &cancel,
+            )
         });
         cx.spawn(async move |this, cx| {
             let result = work.await;
@@ -561,11 +656,14 @@ impl ImportWorkspace {
                 this.busy = false;
                 match result {
                     Ok(page) => {
+                        this.memory_advanced.stack.invalidate(kind);
                         let next = Arc::new(HeapDataset {
                             path: data.path.clone(),
                             session: data.session.clone(),
                             page,
                             pid: data.pid,
+                            bounds: data.bounds,
+                            upid,
                             import_timing: data.import_timing,
                             _capture: data._capture.clone(),
                         });
@@ -670,6 +768,7 @@ impl ImportWorkspace {
     pub(super) fn render_advanced_heap(
         &mut self,
         kind: AdvancedMemoryKind,
+        window: &mut Window,
         colors: &studio::StudioColors,
         cx: &mut Context<Self>,
     ) -> AnyElement {
@@ -713,6 +812,7 @@ impl ImportWorkspace {
                         colors,
                     ));
             }
+            page = page.child(self.heap_window_controls(kind, &data, window, colors, cx));
             let mut table = div()
                 .id("heap-profile-rows")
                 .flex_1()
@@ -731,11 +831,8 @@ impl ImportWorkspace {
                     colors,
                 ));
             }
-            for row in &data.page.rows {
-                table=table.child(studio::card(colors).p(px(6.)).child(crate::studio::selectable(format!(
-                    "PID {} · UPID {} · #{} · rows {} · alloc {} / {} B · net {} / {} B\n{}",
-                    row.pid,row.upid,row.callsite_id,row.sample_rows,row.allocated_count,row.allocated_bytes,
-                    row.net_count,row.net_bytes,row.leaf_frame.as_deref().unwrap_or("[unsymbolized]")))));
+            for (index, row) in data.page.rows.iter().enumerate() {
+                table = table.child(self.heap_stack_row(kind, &data, index, row, colors, cx));
             }
             let offset = data.page.offset;
             page = page.child(table).child(
@@ -797,7 +894,7 @@ impl ImportWorkspace {
         toolbar_button(
             ("advanced-capture", kind as usize),
             self.language.text(kind.capture_label()),
-            self.advanced_memory_ready(),
+            self.advanced_memory_ready_for(kind),
             false,
             colors,
         )
@@ -1065,47 +1162,73 @@ impl ImportWorkspace {
         }
         page = page.child(cards);
         if let Some(comparison) = data.comparison.as_ref() {
-            let signed = |value: i64| {
-                if value > 0 {
-                    format!("+{value}")
-                } else {
-                    value.to_string()
-                }
-            };
-            let image_delta =
-                comparison.after.exported_images as i64 - comparison.before.exported_images as i64;
-            let bytes_delta = comparison.after.estimated_bitmap_bytes as i64
-                - comparison.before.estimated_bitmap_bytes as i64;
-            page = page
-                .child(
-                    studio::card(colors)
-                        .gap(px(2.))
-                        .child(studio::section_title(
-                            self.language.text(TextKey::MemoryPageBitmapDumpComparison),
-                            colors,
-                        )),
-                )
-                .child(studio::supporting(
-                    self.language.format(
-                        TextKey::MemoryPageBitmapDumpComparisonSummary,
-                        &[
-                            ("arg_1", &comparison.before.exported_images.to_string()),
-                            ("arg_2", &comparison.after.exported_images.to_string()),
-                            ("arg_3", &signed(image_delta)),
-                            (
-                                "arg_4",
-                                &format!(
-                                    "{} ({})",
-                                    super::auxiliary::memory_bytes(
-                                        comparison.after.estimated_bitmap_bytes
-                                    ),
-                                    signed(bytes_delta)
-                                ),
-                            ),
-                        ],
-                    ),
+            let mut card = studio::card(colors)
+                .gap(px(2.))
+                .child(studio::section_title(
+                    self.language.text(TextKey::MemoryPageBitmapDumpComparison),
                     colors,
                 ));
+            match comparison {
+                Ok(comparison) => {
+                    card = card.child(studio::supporting(
+                        self.language.format(
+                            TextKey::MemoryPageBitmapDumpComparisonSummary,
+                            &[
+                                ("before", &comparison.before.exported_images),
+                                ("before_discovered", &comparison.before.discovered),
+                                ("after", &comparison.after.exported_images),
+                                ("after_discovered", &comparison.after.discovered),
+                                ("added", &comparison.added.len()),
+                                ("removed", &comparison.removed.len()),
+                                ("duplicates", &comparison.changed_duplicate_counts.len()),
+                            ],
+                        ),
+                        colors,
+                    ));
+                    if !comparison.before.has_complete_coverage()
+                        || !comparison.after.has_complete_coverage()
+                    {
+                        card = card.child(studio::supporting(
+                            self.language.format(
+                                TextKey::MemoryPageBitmapComparisonPartial,
+                                &[
+                                    ("before", &comparison.not_observed_before.len()),
+                                    ("after", &comparison.not_observed_after.len()),
+                                ],
+                            ),
+                            colors,
+                        ));
+                    }
+                }
+                Err(reason) => {
+                    card = card.child(studio::supporting(
+                        self.language.text(match reason {
+                            BitmapComparisonBlocked::UnknownTarget => {
+                                TextKey::MemoryPageBitmapUnknownTarget
+                            }
+                            BitmapComparisonBlocked::DifferentTarget => {
+                                TextKey::MemoryPageBitmapDifferentTarget
+                            }
+                            BitmapComparisonBlocked::UnknownPhase => {
+                                TextKey::MemoryPageBitmapUnknownPhase
+                            }
+                            BitmapComparisonBlocked::DifferentPhase => {
+                                TextKey::MemoryPageBitmapDifferentPhase
+                            }
+                            BitmapComparisonBlocked::DifferentConfiguration => {
+                                TextKey::MemoryPageBitmapDifferentConfiguration
+                            }
+                        }),
+                        colors,
+                    ));
+                }
+            }
+            page = page.child(card);
+        } else {
+            page = page.child(studio::supporting(
+                self.language.text(TextKey::MemoryPageBitmapUnknownPhase),
+                colors,
+            ));
         }
         let mut duplicates: std::collections::BTreeMap<&str, u64> =
             std::collections::BTreeMap::new();
@@ -1336,7 +1459,36 @@ fn export_bitmap_bundle(data: &BitmapDataset, target: &Path) -> Result<(), Strin
         let images=data.dump.images.iter().map(|i|serde_json::json!({"file":format!("images/bitmap-{}.png",i.index),"width":i.width,"height":i.height,"pngBytes":i.png_bytes,"sha256":i.sha256,"arrayId":i.array_id})).collect::<Vec<_>>();
         let target_identity=data._capture.as_ref().map(|capture|serde_json::json!({"serial":capture.target.serial,"pid":capture.target.pid,"package":capture.target.package_name,"process":capture.target.process_name,"bootId":capture.boot_id,"startTicks":capture.start_ticks}));
         let memory=data.memory.map(|memory|serde_json::json!({"totalPssBytes":memory.total_pss_bytes,"javaHeapPssBytes":memory.java_heap_pss_bytes,"nativeHeapPssBytes":memory.native_heap_pss_bytes}));
-        let manifest=serde_json::to_vec_pretty(&serde_json::json!({"captureTarget":target_identity,"memorySnapshot":memory,"format":"aps-android-bitmap-dump-v1","sourceDigest":data.dump.source_digest,"recorded":data.dump.recorded,"discovered":data.dump.discovered,"omitted":data.dump.omitted,"images":images})).map_err(|_|"Cannot encode bitmap manifest")?;
+        let comparison = data.comparison.as_ref().map(|result| match result {
+            Ok(comparison) => serde_json::json!({
+                "previousSourceDigest": data.previous_digest,
+                "beforeComplete": comparison.before.has_complete_coverage(),
+                "afterComplete": comparison.after.has_complete_coverage(),
+                "addedContentGroups": comparison.added.len(),
+                "removedContentGroups": comparison.removed.len(),
+                "notObservedBefore": comparison.not_observed_before.len(),
+                "notObservedAfter": comparison.not_observed_after.len(),
+                "changedDuplicateCounts": comparison.changed_duplicate_counts.len(),
+            }),
+            Err(reason) => serde_json::json!({
+                "previousSourceDigest": data.previous_digest,
+                "blocked": reason,
+            }),
+        });
+        let manifest = serde_json::to_vec_pretty(&serde_json::json!({
+            "captureTarget": target_identity,
+            "captureProvenance": data.provenance,
+            "memorySnapshot": memory,
+            "format": "aps-android-bitmap-dump-v1",
+            "sourceDigest": data.dump.source_digest,
+            "recorded": data.dump.recorded,
+            "discovered": data.dump.discovered,
+            "omitted": data.dump.omitted,
+            "completeCandidateCoverage": data.dump.summary().has_complete_coverage(),
+            "comparison": comparison,
+            "images": images,
+        }))
+        .map_err(|_| "Cannot encode bitmap manifest")?;
         zip.start_file("manifest.json", options)
             .map_err(|_| "Cannot start bitmap manifest")?;
         zip.write_all(&manifest)
@@ -1618,11 +1770,10 @@ mod bitmap_grid_tests {
         ] {
             assert!(source.contains(marker), "Missing bitmap evidence: {marker}");
         }
-        assert!(
-            include_str!("advanced.rs").contains(
-                "data.comparison = self.memory_advanced.bitmap.as_ref().map(|previous| {"
-            )
-        );
+        let publication = include_str!("advanced.rs");
+        assert!(publication.contains("data.comparison = Some(compare_bitmap_dumps("));
+        assert!(publication.contains("previous.provenance.as_ref()"));
+        assert!(publication.contains("data.provenance.as_ref()"));
     }
 
     #[::core::prelude::v1::test]

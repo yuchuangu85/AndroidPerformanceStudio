@@ -12,5 +12,10 @@
   "memory_diff_before_shallow": "Before Shallow Size",
   "memory_diff_after_shallow": "After Shallow Size",
   "memory_diff_delta_shallow": "Δ Shallow Size",
-  "memory_diff_gc_root_path": "GC Root path"
+  "memory_diff_gc_root_path": "GC Root path",
+  "memory_diff_open_a": "Open A",
+  "memory_diff_open_b": "Open B",
+  "memory_diff_back_to_comparison": "Back to snapshot comparison",
+  "memory_diff_back_to_findings": "Back to leak findings",
+  "memory_diff_drilldown_unavailable": "This class is unavailable in the selected snapshot."
 }

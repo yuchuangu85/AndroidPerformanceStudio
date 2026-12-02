@@ -7,6 +7,7 @@ use aps_hprof_engine::{
     wire::{self, Value},
 };
 use aps_platform::{CancellationToken, ProcessRequest, ProcessRunner};
+use serde::Serialize;
 use std::{
     collections::BTreeMap,
     fs::{self, File, OpenOptions},
@@ -37,6 +38,34 @@ pub struct BitmapDump {
     pub discovered: u64,
     pub omitted: u64,
     pub images: Vec<BitmapImage>,
+}
+
+/// Phase evidence from the active diagnostic run, not the current tab or the
+/// dump filename. A reopened or unbound dump has no phase evidence.
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct BitmapCapturePhase {
+    pub session_id: String,
+    pub stage: crate::diagnosis::DiagnosisStage,
+}
+
+#[derive(Clone, Debug, PartialEq, Eq, Serialize)]
+pub struct BitmapCaptureProvenance {
+    pub process: crate::diagnosis::DiagnosisProcess,
+    pub phase: Option<BitmapCapturePhase>,
+    pub configuration: &'static str,
+}
+
+/// Version the capture/extraction contract when its settings change.
+pub const PNG_CAPTURE_CONFIGURATION: &str = "am-dumpheap-png+aps-extractor-v1";
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize)]
+#[serde(rename_all = "snake_case")]
+pub enum BitmapComparisonBlocked {
+    UnknownTarget,
+    DifferentTarget,
+    UnknownPhase,
+    DifferentPhase,
+    DifferentConfiguration,
 }
 
 /// Aggregate image evidence for one dump. Sizes are estimates for ARGB_8888
@@ -85,7 +114,21 @@ pub struct BitmapDumpComparison {
     pub after: BitmapDumpSummary,
     pub added: Vec<BitmapContentChange>,
     pub removed: Vec<BitmapContentChange>,
+    /// Positive evidence exists only on one side, and the other did not
+    /// export every image. These rows are not additions or removals.
+    pub not_observed_before: Vec<BitmapContentChange>,
+    pub not_observed_after: Vec<BitmapContentChange>,
     pub changed_duplicate_counts: Vec<BitmapContentChange>,
+}
+
+impl BitmapDumpSummary {
+    /// Complete only for the dump extension's discovered candidates, not for
+    /// every Bitmap allocation in the process.
+    pub fn has_complete_coverage(&self) -> bool {
+        self.discovered == self.recorded
+            && self.recorded == self.exported_images
+            && self.omitted == 0
+    }
 }
 
 impl BitmapImage {
@@ -132,7 +175,41 @@ impl BitmapDump {
     }
 }
 
-pub fn compare_bitmap_dumps(before: &BitmapDump, after: &BitmapDump) -> BitmapDumpComparison {
+pub fn compare_bitmap_dumps(
+    before: &BitmapDump,
+    after: &BitmapDump,
+    before_provenance: Option<&BitmapCaptureProvenance>,
+    after_provenance: Option<&BitmapCaptureProvenance>,
+) -> Result<BitmapDumpComparison, BitmapComparisonBlocked> {
+    use BitmapComparisonBlocked::*;
+    let (Some(before_context), Some(after_context)) = (before_provenance, after_provenance) else {
+        return Err(UnknownTarget);
+    };
+    if before_context.process.identity().is_err() || after_context.process.identity().is_err() {
+        return Err(UnknownTarget);
+    }
+    if before_context.process != after_context.process {
+        return Err(DifferentTarget);
+    }
+    if before_context.configuration.is_empty()
+        || before_context.configuration != after_context.configuration
+    {
+        return Err(DifferentConfiguration);
+    }
+    let (Some(before_phase), Some(after_phase)) = (&before_context.phase, &after_context.phase)
+    else {
+        return Err(UnknownPhase);
+    };
+    if before_phase.session_id.is_empty() || after_phase.session_id.is_empty() {
+        return Err(UnknownPhase);
+    }
+    if before_phase != after_phase {
+        return Err(DifferentPhase);
+    }
+    let before_summary = before.summary();
+    let after_summary = after.summary();
+    let before_complete = before_summary.has_complete_coverage();
+    let after_complete = after_summary.has_complete_coverage();
     let before_content = image_counts(before);
     let after_content = image_counts(after);
     let keys: std::collections::BTreeSet<&String> = before_content
@@ -168,24 +245,39 @@ pub fn compare_bitmap_dumps(before: &BitmapDump, after: &BitmapDump) -> BitmapDu
             .cmp(&left.count_delta().abs())
             .then_with(|| left.sha256.cmp(&right.sha256))
     });
-    BitmapDumpComparison {
-        before: before.summary(),
-        after: after.summary(),
+    Ok(BitmapDumpComparison {
+        before: before_summary,
+        after: after_summary,
         added: changes
             .iter()
-            .filter(|change| change.before_count == 0)
+            .filter(|change| before_complete && change.before_count == 0)
             .cloned()
             .collect(),
         removed: changes
             .iter()
-            .filter(|change| change.after_count == 0)
+            .filter(|change| after_complete && change.after_count == 0)
+            .cloned()
+            .collect(),
+        not_observed_before: changes
+            .iter()
+            .filter(|change| !before_complete && change.before_count == 0)
+            .cloned()
+            .collect(),
+        not_observed_after: changes
+            .iter()
+            .filter(|change| !after_complete && change.after_count == 0)
             .cloned()
             .collect(),
         changed_duplicate_counts: changes
             .into_iter()
-            .filter(|change| change.before_count > 0 && change.after_count > 0)
+            .filter(|change| {
+                before_complete
+                    && after_complete
+                    && change.before_count > 0
+                    && change.after_count > 0
+            })
             .collect(),
-    }
+    })
 }
 
 fn image_counts(dump: &BitmapDump) -> BTreeMap<&String, (u64, &BitmapImage)> {
@@ -881,6 +973,92 @@ mod tests {
         );
     }
 
+    fn provenance() -> BitmapCaptureProvenance {
+        BitmapCaptureProvenance {
+            process: crate::diagnosis::DiagnosisProcess {
+                serial: "device-1".into(),
+                pid: 100,
+                process_name: "app.example".into(),
+                package_name: "app.example".into(),
+                boot_id: "00000000-0000-0000-0000-000000000001".into(),
+                start_ticks: 123,
+            },
+            phase: Some(BitmapCapturePhase {
+                session_id: "diagnostic-run".into(),
+                stage: crate::diagnosis::DiagnosisStage::Reproduce,
+            }),
+            configuration: PNG_CAPTURE_CONFIGURATION,
+        }
+    }
+
+    fn same_context(before: &BitmapDump, after: &BitmapDump) -> BitmapDumpComparison {
+        let evidence = provenance();
+        compare_bitmap_dumps(before, after, Some(&evidence), Some(&evidence)).unwrap()
+    }
+
+    #[test]
+    fn comparison_rejects_unknown_or_different_capture_provenance() {
+        use BitmapComparisonBlocked::*;
+        let dump = dump(vec![image(0, "aa", 1, 1)]);
+        let evidence = provenance();
+        let compare = |other: Option<&BitmapCaptureProvenance>| {
+            compare_bitmap_dumps(&dump, &dump, Some(&evidence), other)
+        };
+        assert_eq!(compare(None), Err(UnknownTarget));
+        let mut other = evidence.clone();
+        other.process.start_ticks = 0;
+        assert_eq!(compare(Some(&other)), Err(UnknownTarget));
+        other.process.start_ticks = evidence.process.start_ticks + 1;
+        assert_eq!(compare(Some(&other)), Err(DifferentTarget));
+        other = evidence.clone();
+        other.process.serial = "another-device".into();
+        assert_eq!(compare(Some(&other)), Err(DifferentTarget));
+        other = evidence.clone();
+        other.configuration = "unknown-extractor-version";
+        assert_eq!(compare(Some(&other)), Err(DifferentConfiguration));
+        other = evidence.clone();
+        other.phase = None;
+        assert_eq!(compare(Some(&other)), Err(UnknownPhase));
+        other = evidence.clone();
+        other.phase.as_mut().unwrap().stage = crate::diagnosis::DiagnosisStage::Cooldown;
+        assert_eq!(compare(Some(&other)), Err(DifferentPhase));
+        other = evidence.clone();
+        other.phase.as_mut().unwrap().session_id = "another-run".into();
+        assert_eq!(compare(Some(&other)), Err(DifferentPhase));
+    }
+
+    #[test]
+    fn partial_discovery_and_export_only_establish_observed_content() {
+        let mut before = dump(vec![image(0, "old", 1, 1), image(1, "duplicate", 1, 1)]);
+        before.discovered += 1;
+        let mut after = dump(vec![
+            image(0, "new", 1, 1),
+            image(1, "duplicate", 1, 1),
+            image(2, "duplicate", 1, 1),
+        ]);
+        after.discovered += 1;
+        after.recorded += 1;
+        after.omitted += 1;
+        let comparison = same_context(&before, &after);
+        assert!(!comparison.before.has_complete_coverage());
+        assert!(!comparison.after.has_complete_coverage());
+        assert!(comparison.added.is_empty());
+        assert!(comparison.removed.is_empty());
+        assert!(comparison.changed_duplicate_counts.is_empty());
+        assert_eq!(comparison.not_observed_before[0].sha256, "new");
+        assert_eq!(comparison.not_observed_after[0].sha256, "old");
+    }
+
+    #[test]
+    fn distinct_hashes_of_the_same_dimensions_are_not_duplicates() {
+        let before = dump(vec![image(0, "old", 8, 8)]);
+        let after = dump(vec![image(0, "new", 8, 8)]);
+        let comparison = same_context(&before, &after);
+        assert_eq!(comparison.added[0].sha256, "new");
+        assert_eq!(comparison.removed[0].sha256, "old");
+        assert!(comparison.changed_duplicate_counts.is_empty());
+    }
+
     #[test]
     fn comparison_is_sha_based_and_never_uses_object_identity() {
         let before = dump(vec![
@@ -893,7 +1071,7 @@ mod tests {
             image(10, "bb", 4, 5),
             image(11, "cc", 2, 2),
         ]);
-        let comparison = compare_bitmap_dumps(&before, &after);
+        let comparison = same_context(&before, &after);
         assert_eq!(comparison.added.len(), 1);
         assert_eq!(comparison.added[0].sha256, "cc");
         assert_eq!(comparison.removed.len(), 0);
@@ -907,12 +1085,12 @@ mod tests {
     #[test]
     fn removed_content_and_identical_dumps_are_reported_without_noise() {
         let before = dump(vec![image(0, "aa", 1, 1)]);
-        let same = compare_bitmap_dumps(&before, &before);
+        let same = same_context(&before, &before);
         assert!(same.added.is_empty());
         assert!(same.removed.is_empty());
         assert!(same.changed_duplicate_counts.is_empty());
         let after = dump(Vec::new());
-        let removed = compare_bitmap_dumps(&before, &after);
+        let removed = same_context(&before, &after);
         assert_eq!(removed.removed.len(), 1);
         assert_eq!(removed.removed[0].sha256, "aa");
         assert_eq!(removed.after.exported_images, 0);

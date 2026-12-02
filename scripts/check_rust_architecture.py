@@ -18,7 +18,8 @@ NORMAL = {
     'cpu': 'simpleperf-engine json contracts', 'frame': '', 'frame-mcp': 'analysis contracts frame json',
     'gpu': 'adb contracts json perfetto platform',
     'har-engine': '', 'hprof-engine': 'primitives', 'json': '',
-    'layout-inspector': 'adb contracts json platform protocol', 'memory': 'hprof-engine platform',
+    'layout-inspector': 'adb contracts json platform protocol',
+    'memory': 'contracts hprof-engine json platform',  # Diagnostic identities and bounded receipt decoding.
     'method-recording': '', 'network': 'contracts har-engine json platform',
     'perfetto': 'contracts frame platform', 'platform': '', 'primitives': '',
     'protocol': 'contracts primitives', 'simpleperf-engine': 'primitives',

@@ -39,6 +39,8 @@ aps analyze ./frame-analysis.json --frame-id 17
 - **Benchmark / Startup / Method Recording**：AndroidX Benchmark JSON、APS Startup CSV / JSON v1、ART method trace。分别保留指标单位、启动指标缺失和方法记录时钟；单个 Benchmark 摘要不是回归判定；[基准回归 CLI](benchmark.md) 可比较明确指定的基线与当前报告。Startup 可按运行分页、按模式或缺失指标筛选，见 [启动分析 CLI](startup.md)。
 - **Battery / Layout Inspector**：APS schema-v1 电池报告、经清单与身份校验的 Inspector ZIP。只输出有界观测，不将导入报告当作实时采集，也不向模型发送截图和节点值。
 
+**复测 Memory 或检查外部离线报告：** 见 [内存诊断 CLI](memory.md)。既有 `aps analyze …hprof` 与 `aps memory` 处理的输入不同。
+
 ### 让 APS 调用模型并生成报告
 
 ```sh

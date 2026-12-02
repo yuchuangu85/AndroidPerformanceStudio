@@ -1,0 +1,36 @@
+{
+  "format": "aps-memory-exit-history",
+  "schemaVersion": 1,
+  "packageName": "com.example.app",
+  "producerVersionCode": 101,
+  "exportedAtMs": 1795816800000,
+  "androidApi": 35,
+  "lowMemoryKillReportSupported": false,
+  "requestedRecords": 32,
+  "records": [
+    {
+      "processName": "com.example.app",
+      "pid": 15001,
+      "timestampMs": 1795816200000,
+      "reasonCode": 2,
+      "status": 9,
+      "pssKiB": null,
+      "rssKiB": null,
+      "observedVersionCode": 100,
+      "scene": "sample_scroll",
+      "retainedCandidateCount": 0
+    },
+    {
+      "processName": "com.example.app:worker",
+      "pid": 15000,
+      "timestampMs": 1795812600000,
+      "reasonCode": 4,
+      "status": 0,
+      "pssKiB": 12288,
+      "rssKiB": 24576,
+      "observedVersionCode": null,
+      "scene": null,
+      "retainedCandidateCount": null
+    }
+  ]
+}

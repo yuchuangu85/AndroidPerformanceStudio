@@ -9,64 +9,16 @@
 use super::ImportWorkspace;
 use super::state::MemoryViewMode;
 use crate::import::Session;
-use aps_memory::{MAX_MAPPING_BYTES, MAX_MAPPING_ENTRIES, MemorySession};
+use aps_memory::{MAX_MAPPING_BYTES, MemorySession, parse_mapping};
 use aps_platform::CancellationToken;
 use aps_ui_foundation::{Destination, Language, TextKey};
 use gpui_kit::{PathPromptOptions, prelude::*};
-use std::collections::BTreeMap;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Instant;
 
 /// A mapping.txt larger than this is rejected before it is parsed.
 pub(super) const MAX_MAPPING_FILE_BYTES: u64 = MAX_MAPPING_BYTES as u64;
-/// A mapping.txt may not exceed this many physical lines.
-pub(super) const MAX_MAPPING_LINES: usize = MAX_MAPPING_ENTRIES;
-const MAX_MAPPING_NAME_BYTES: usize = 4096;
-
-/// Parses the class section of an R8/ProGuard mapping file into raw -> original
-/// class-name pairs. Pure so it can run on the background executor.
-pub(super) fn parse_mapping(text: &str) -> Result<Vec<(String, String)>, String> {
-    let mut mapping: BTreeMap<String, String> = BTreeMap::new();
-    let mut lines = 0usize;
-    for raw_line in text.lines() {
-        lines += 1;
-        if lines > MAX_MAPPING_LINES {
-            return Err("mapping.txt exceeds the 200,000 line import budget".into());
-        }
-        let line = raw_line.trim();
-        if line.is_empty() || line.starts_with('#') {
-            continue;
-        }
-        // Member (field/method) mappings are indented and carry no class mapping.
-        if raw_line.starts_with(' ') || raw_line.starts_with('\t') {
-            continue;
-        }
-        let Some(inner) = line.strip_suffix(':') else {
-            continue;
-        };
-        let Some(arrow) = inner.rfind(" -> ") else {
-            continue;
-        };
-        let original = inner[..arrow].trim();
-        let obfuscated = inner[arrow + 4..].trim();
-        if original.is_empty() || obfuscated.is_empty() {
-            continue;
-        }
-        if original.len() > MAX_MAPPING_NAME_BYTES || obfuscated.len() > MAX_MAPPING_NAME_BYTES {
-            return Err("mapping.txt contains a class name that exceeds the import budget".into());
-        }
-        // Last row wins exactly like the Compose linked map.
-        mapping.insert(obfuscated.to_owned(), original.to_owned());
-        if mapping.len() > MAX_MAPPING_ENTRIES {
-            return Err("mapping.txt contains more than 200,000 class mappings".into());
-        }
-    }
-    if mapping.is_empty() {
-        return Err("mapping.txt contains no class mappings".into());
-    }
-    Ok(mapping.into_iter().collect())
-}
 
 fn mapping_message(language: Language, detail: impl std::fmt::Display) -> String {
     format!(
@@ -561,7 +513,7 @@ android.app.Activity -> android.app.Activity:
         );
         let too_long_name = format!("{} -> a:\n", "x".repeat(4097));
         assert!(parse_mapping(&too_long_name).is_err());
-        let too_many = (0..=MAX_MAPPING_ENTRIES)
+        let too_many = (0..=aps_memory::MAX_MAPPING_ENTRIES)
             .map(|index| format!("a.B{index} -> a.b{index}:\n"))
             .collect::<String>();
         assert!(parse_mapping(&too_many).is_err());

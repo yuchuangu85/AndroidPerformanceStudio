@@ -27,6 +27,8 @@ pub(crate) enum MemoryViewMode {
     SampledArt,
     LeakAnalysis,
     LiveCompare,
+    Diagnosis,
+    History,
 }
 
 impl MemoryViewMode {
@@ -44,6 +46,8 @@ impl MemoryViewMode {
             Self::SampledArt => TextKey::MemoryAppSampledArtView,
             Self::LeakAnalysis => TextKey::MemoryAppMemoryLeaksView,
             Self::LiveCompare => TextKey::MemoryCompareView,
+            Self::Diagnosis => TextKey::MemoryDiagnosisTitle,
+            Self::History => TextKey::MemoryHistoryTitle,
         }
     }
 }

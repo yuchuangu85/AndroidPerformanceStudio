@@ -10,6 +10,9 @@ mod code_viewer;
 mod layout;
 mod lsp;
 pub(crate) mod memory_ai;
+pub(crate) mod memory_art;
+pub(crate) mod memory_diagnosis;
+pub(crate) mod memory_native;
 mod page;
 mod permissions;
 mod service;
@@ -68,6 +71,9 @@ pub struct SourceWorkspace {
     lsp: lsp::LspManager,
     pub(in crate::source) candidate: Option<ResolutionCandidate>,
     pub(in crate::source) pending_location: Option<SourceLocation>,
+    precise_memory_location: Option<SourceLocation>,
+    memory_field_review: Option<memory_diagnosis::VerifiedMemoryField>,
+    verified_art_method: Option<String>,
     pub(in crate::source) page_error: Option<String>,
     pub(in crate::source) studio: Option<WeakEntity<crate::shell::Studio>>,
     pub(in crate::source) ui: page::PageUi,
@@ -235,6 +241,9 @@ impl SourceWorkspace {
             lsp: lsp::LspManager::new(lsp_data_dir),
             candidate: None,
             pending_location: None,
+            precise_memory_location: None,
+            memory_field_review: None,
+            verified_art_method: None,
             page_error: None,
             studio: None,
             ui: page::PageUi::new(window, cx),
@@ -294,6 +303,22 @@ impl SourceWorkspace {
         workspaces.truncate(4);
         (!workspaces.is_empty())
             .then(|| memory_ai::MemorySourcePlan::new(self.paths.clone(), workspaces))
+    }
+
+    pub(in crate::source) fn copy_memory_build_source_identity(&self, cx: &mut Context<Self>) {
+        let Some(snapshot) = self
+            .location_snapshot
+            .as_ref()
+            .or(self.snapshot.as_ref())
+            .filter(|snapshot| snapshot.index_complete)
+        else {
+            return;
+        };
+        let value = serde_json::json!({
+            "sourceSnapshotId": snapshot.id.to_hex(),
+            "sourceManifestSha256": snapshot.manifest_hash.to_hex(),
+        });
+        cx.write_to_clipboard(ClipboardItem::new_string(value.to_string()));
     }
 
     pub fn set_lsp_enabled(&mut self, enabled: bool, cx: &mut Context<Self>) {
@@ -752,6 +777,8 @@ impl SourceWorkspace {
     }
 
     fn show_location(&mut self, location: SourceLocation, cx: &mut Context<Self>) {
+        self.memory_field_review = None;
+        self.verified_art_method = None;
         self.selected_file = Some(location.relative_path.clone());
         self.selected_location = Some(location.clone());
         self.pending_location = None;
@@ -829,8 +856,14 @@ impl SourceWorkspace {
             return;
         };
         let revision = self
-            .snapshot
+            .location_snapshot
             .as_ref()
+            .filter(|snapshot| snapshot.id == location.snapshot_id)
+            .or_else(|| {
+                self.snapshot
+                    .as_ref()
+                    .filter(|snapshot| snapshot.id == location.snapshot_id)
+            })
             .map(|snapshot| snapshot.immutable_revision.clone())
             .unwrap_or_default();
         let line = location
@@ -846,6 +879,11 @@ impl SourceWorkspace {
     }
 
     pub(super) fn open_location_in_ide(&mut self, cx: &mut Context<Self>) {
+        if self.precise_memory_location.is_some()
+            && self.precise_memory_location == self.selected_location
+        {
+            return;
+        }
         let (Some(location), Some(workspace)) =
             (self.selected_location.clone(), self.selected_workspace)
         else {
@@ -915,6 +953,9 @@ impl SourceWorkspace {
 
     /// External navigation from CPU/AI/profile evidence.
     pub(crate) fn navigate_to_source(&mut self, location: SourceLocation, cx: &mut Context<Self>) {
+        self.precise_memory_location = None;
+        self.memory_field_review = None;
+        self.verified_art_method = None;
         self.selected_workspace = Some(location.workspace_id);
         self.selected_file = Some(location.relative_path.clone());
         self.selected_location = Some(location.clone());
@@ -927,8 +968,61 @@ impl SourceWorkspace {
         cx.notify();
     }
 
+    pub(crate) fn navigate_to_verified_memory_source(
+        &mut self,
+        location: SourceLocation,
+        cx: &mut Context<Self>,
+    ) {
+        self.navigate_to_source(location.clone(), cx);
+        // The exact line belongs only to this immutable snapshot, not the
+        // mutable working file handed off by the generic IDE action.
+        self.precise_memory_location = Some(location);
+    }
+
+    pub(crate) fn navigate_to_verified_memory_field(
+        &mut self,
+        field: memory_diagnosis::VerifiedMemoryField,
+        cx: &mut Context<Self>,
+    ) {
+        self.navigate_to_verified_memory_source(field.declaration.clone(), cx);
+        self.memory_field_review = Some(field);
+    }
+
+    fn select_memory_field_location(&mut self, index: Option<usize>, cx: &mut Context<Self>) {
+        if self.precise_memory_location != self.selected_location {
+            return;
+        }
+        let Some(review) = self.memory_field_review.as_ref() else {
+            return;
+        };
+        let location = match index {
+            Some(i) => review
+                .candidates
+                .get(i)
+                .map(|candidate| candidate.location.clone()),
+            None => Some(review.declaration.clone()),
+        };
+        if let Some(location) = location {
+            let review = self.memory_field_review.take();
+            self.navigate_to_verified_memory_source(location, cx);
+            self.memory_field_review = review;
+        }
+    }
+
+    pub(crate) fn navigate_to_verified_art_method(
+        &mut self,
+        method: String,
+        location: SourceLocation,
+        cx: &mut Context<Self>,
+    ) {
+        self.navigate_to_verified_memory_source(location, cx);
+        self.verified_art_method = Some(method);
+    }
+
     /// CPU symbol navigation: resolves the symbol across indexed local snapshots.
     pub fn navigate_to_symbol(&mut self, symbol: String, resource: String, cx: &mut Context<Self>) {
+        self.memory_field_review = None;
+        self.verified_art_method = None;
         let workspace_ids: Vec<SourceWorkspaceId> = self
             .workspaces
             .iter()

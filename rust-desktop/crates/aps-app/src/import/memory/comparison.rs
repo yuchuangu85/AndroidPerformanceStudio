@@ -7,13 +7,13 @@
 //! not publish stay an em dash; nothing is inferred across dumps.
 use super::ImportWorkspace;
 use super::dominators::{memory_heap_distribution, memory_summary_row};
-use super::state::{ClassifierDelta, ComparisonReport, MemoryTable};
+use super::state::{ClassifierDelta, ComparisonReport, InspectorTab, MemoryTable, MemoryViewMode};
 use super::widgets::{
     TABLE_FONT, TABLE_HEADER_HEIGHT, TABLE_LINE, TABLE_ROW_HEIGHT, header_cell, metric_cell,
     resizable_header, toolbar_button,
 };
 use crate::studio::{self, StudioColors};
-use aps_memory::{ClassStats, MemorySnapshot};
+use aps_memory::{ClassStats, ClassifierRow, MemorySnapshot};
 use aps_ui_foundation::{Language, TextKey, typography};
 use gpui_kit::{
     component::{
@@ -25,6 +25,259 @@ use gpui_kit::{
     prelude::*,
     *,
 };
+use std::sync::Arc;
+
+/// A callback must still point to the same tab and published HPROF projection.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub(super) struct DrilldownSnapshot {
+    tab: u64,
+    source: String,
+    mapping: Option<String>,
+}
+
+impl DrilldownSnapshot {
+    pub(super) fn new(tab: u64, snapshot: &MemorySnapshot) -> Self {
+        Self {
+            tab,
+            source: snapshot.source_digest.clone(),
+            mapping: snapshot.mapping_digest.clone(),
+        }
+    }
+
+    pub(super) fn matches(&self, tab: u64, snapshot: &MemorySnapshot) -> bool {
+        self.tab == tab
+            && self.source == snapshot.source_digest
+            && self.mapping == snapshot.mapping_digest
+    }
+}
+
+pub(in crate::import) struct DrilldownReturn {
+    origin: DrilldownSnapshot,
+    destination: DrilldownSnapshot,
+    view: MemoryViewMode,
+}
+
+#[derive(Clone, Copy)]
+enum ComparisonSide {
+    A,
+    B,
+}
+
+impl ComparisonSide {
+    fn count(self, row: &ClassifierDelta) -> u64 {
+        match self {
+            Self::A => row.a_count,
+            Self::B => row.b_count,
+        }
+    }
+}
+
+fn drilldown_class(stats: &ClassStats) -> ClassifierRow {
+    // Compare's whole-snapshot class count can span several heaps. This is
+    // not the first matching per-heap classifier leaf.
+    ClassifierRow {
+        id: format!("class:{}", stats.class_name),
+        label: display_class_name(stats),
+        class_name: Some(stats.class_name.clone()),
+        total_count: stats.instance_count,
+        shallow_size: stats.shallow_size,
+        retained_size: stats.retained_size,
+        ..ClassifierRow::default()
+    }
+}
+
+impl ImportWorkspace {
+    fn drilldown_snapshot(&self, tab: u64) -> Option<&MemorySnapshot> {
+        if self.memory_snapshot_id == Some(tab) {
+            return self.memory_state.snapshot.as_deref();
+        }
+        self.memory_snapshots
+            .iter()
+            .find(|snapshot| snapshot.id == tab)?
+            .state
+            .snapshot
+            .as_deref()
+    }
+
+    fn drilldown_allowed(&self) -> bool {
+        !self.busy
+            && !self.export_busy
+            && !self.memory_state.loading
+            && !self.memory_capture.in_progress
+    }
+
+    pub(super) fn memory_open_evidence_drilldown(
+        &mut self,
+        target: DrilldownSnapshot,
+        class_name: &str,
+        object_id: Option<u64>,
+        origin_view: MemoryViewMode,
+        cx: &mut Context<Self>,
+    ) {
+        if self.memory_state.view_mode != origin_view || !self.drilldown_allowed() {
+            return;
+        }
+        let (Some(origin_tab), Some(origin_snapshot)) = (
+            self.memory_snapshot_id,
+            self.memory_state.snapshot.as_deref(),
+        ) else {
+            return;
+        };
+        let origin = DrilldownSnapshot::new(origin_tab, origin_snapshot);
+        // Findings never refer to a different tab, even if it loaded identical
+        // file bytes and happens to contain the same object ID.
+        if origin_view == MemoryViewMode::LeakAnalysis && origin != target {
+            return;
+        }
+        let Some(snapshot) = self
+            .drilldown_snapshot(target.tab)
+            .filter(|snapshot| target.matches(target.tab, snapshot))
+        else {
+            return;
+        };
+        let class = snapshot
+            .classes
+            .iter()
+            .find(|stats| stats.class_name == class_name)
+            .map(drilldown_class);
+        if class.is_none() && object_id.is_none() {
+            self.memory_state.notice = Some(
+                self.language
+                    .text(TextKey::MemoryDiffDrilldownUnavailable)
+                    .to_owned(),
+            );
+            cx.notify();
+            return;
+        }
+        self.select_memory_snapshot(target.tab, cx);
+        if self.memory_snapshot_id != Some(target.tab) {
+            return;
+        }
+        self.memory_set_view_mode(MemoryViewMode::Classes, cx);
+        self.memory_drilldown_return = Some(DrilldownReturn {
+            origin,
+            destination: target,
+            view: origin_view,
+        });
+        self.memory_apply_filter(aps_memory::MemoryFilter::default(), cx);
+        if let Some(class) = class {
+            self.memory_select_classifier(class, cx);
+        }
+        if let Some(id) = object_id {
+            self.memory_open_drilldown_instance(id, cx);
+        }
+    }
+
+    fn memory_open_comparison_drilldown(
+        &mut self,
+        report: &Arc<ComparisonReport>,
+        side: ComparisonSide,
+        class_name: &str,
+        cx: &mut Context<Self>,
+    ) {
+        // A report can remain in a virtual row callback after the A/B dropdown
+        // changes. Validate freshness before selecting the endpoint tab.
+        if !self
+            .memory_current_comparison()
+            .is_ok_and(|current| Arc::ptr_eq(&current, report))
+        {
+            return;
+        }
+        let Some((a, b)) = self.memory_state.comparison_pair else {
+            return;
+        };
+        let (tab, source, mapping) = match side {
+            ComparisonSide::A => (a, &report.a_digest, &report.a_mapping_digest),
+            ComparisonSide::B => (b, &report.b_digest, &report.b_mapping_digest),
+        };
+        self.memory_open_evidence_drilldown(
+            DrilldownSnapshot {
+                tab,
+                source: source.clone(),
+                mapping: mapping.clone(),
+            },
+            class_name,
+            None,
+            MemoryViewMode::Diff,
+            cx,
+        );
+    }
+
+    fn drilldown_return(&self) -> Option<&DrilldownReturn> {
+        let route = self.memory_drilldown_return.as_ref()?;
+        let destination = self.memory_state.snapshot.as_deref()?;
+        let origin = self.drilldown_snapshot(route.origin.tab)?;
+        (self.memory_state.view_mode == MemoryViewMode::Classes
+            && self.memory_snapshot_id == Some(route.destination.tab)
+            && route
+                .destination
+                .matches(route.destination.tab, destination)
+            && route.origin.matches(route.origin.tab, origin))
+        .then_some(route)
+    }
+
+    pub(super) fn memory_open_drilldown_instance(&mut self, id: u64, cx: &mut Context<Self>) {
+        self.memory_select_instance(id, cx);
+        if self.drilldown_return().is_some() {
+            self.memory_set_inspector_tab(InspectorTab::References, cx);
+            self.memory_set_nearest_root_only(true, cx);
+        }
+    }
+
+    pub(super) fn drilldown_instance_is_current(
+        &self,
+        binding: &DrilldownSnapshot,
+        id: u64,
+    ) -> bool {
+        self.memory_state.view_mode == MemoryViewMode::Classes
+            && self
+                .memory_snapshot_id
+                .zip(self.memory_state.snapshot.as_deref())
+                .is_some_and(|(tab, snapshot)| binding.matches(tab, snapshot))
+            && self
+                .memory_state
+                .selected_class_instances()
+                .iter()
+                .any(|row| row.object_id == id)
+    }
+
+    pub(super) fn render_memory_drilldown_return(
+        &self,
+        colors: &StudioColors,
+        cx: &mut Context<Self>,
+    ) -> Option<AnyElement> {
+        let route = self.drilldown_return()?;
+        let label = self.language.text(if route.view == MemoryViewMode::Diff {
+            TextKey::MemoryDiffBackToComparison
+        } else {
+            TextKey::MemoryDiffBackToFindings
+        });
+        Some(
+            toolbar_button(
+                "memory-drilldown-return",
+                label,
+                self.drilldown_allowed(),
+                false,
+                colors,
+            )
+            .on_click(cx.listener(|this, _, _, cx| {
+                if !this.drilldown_allowed() {
+                    return;
+                }
+                let Some(route) = this.drilldown_return() else {
+                    return;
+                };
+                let (tab, view) = (route.origin.tab, route.view);
+                this.memory_drilldown_return = None;
+                this.select_memory_snapshot(tab, cx);
+                if this.memory_snapshot_id == Some(tab) {
+                    this.memory_set_view_mode(view, cx);
+                }
+            }))
+            .into_any_element(),
+        )
+    }
+}
 
 // ---------------------------------------------------------------------------
 // Shared dense-memory formatters (Compose MemoryFormatters.kt).
@@ -272,16 +525,39 @@ fn value_cell(width: f32, text: String, color: Rgba, border: Rgba) -> Div {
         .child(crate::studio::selectable(text))
 }
 
+#[allow(clippy::too_many_arguments)]
 fn comparison_row(
     index: usize,
     row: &ClassifierDelta,
     colors: &StudioColors,
-    _language: Language,
+    language: Language,
     widths: &[f32; 10],
+    entity: &Entity<ImportWorkspace>,
+    report: &Arc<ComparisonReport>,
+    can_drill_down: bool,
 ) -> AnyElement {
     let count = count_delta(row);
     let retained = retained_delta(row);
     let missing = || UNAVAILABLE_DASH.to_owned();
+    let endpoint = |side: ComparisonSide, tag, key| {
+        let class_name = row.class_name.clone();
+        let workspace = entity.downgrade();
+        let report = report.clone();
+        toolbar_button(
+            (tag, index),
+            language.text(key),
+            can_drill_down && side.count(row) > 0,
+            false,
+            colors,
+        )
+        .h(px(TABLE_ROW_HEIGHT - 2.))
+        .flex_shrink_0()
+        .on_click(move |_, _, cx| {
+            let _ = workspace.update(cx, |this, cx| {
+                this.memory_open_comparison_drilldown(&report, side, &class_name, cx)
+            });
+        })
+    };
     div()
         .id(("memory-comparison-row", index))
         .h(px(TABLE_ROW_HEIGHT))
@@ -294,13 +570,34 @@ fn comparison_row(
             div()
                 .flex_1()
                 .min_w_0()
+                .flex()
+                .items_center()
+                .gap(px(4.))
                 .px(px(8.))
                 .text_size(px(TABLE_FONT))
                 .line_height(px(TABLE_LINE))
                 .text_color(colors.text)
                 .whitespace_nowrap()
                 .text_ellipsis()
-                .child(crate::studio::selectable(row.class_name.clone())),
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .overflow_hidden()
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(crate::studio::selectable(row.class_name.clone())),
+                )
+                .child(endpoint(
+                    ComparisonSide::A,
+                    "memory-diff-open-a",
+                    TextKey::MemoryDiffOpenA,
+                ))
+                .child(endpoint(
+                    ComparisonSide::B,
+                    "memory-diff-open-b",
+                    TextKey::MemoryDiffOpenB,
+                )),
         )
         .child(metric_cell(
             Some(widths[1]),
@@ -567,6 +864,7 @@ impl ImportWorkspace {
                 let scroll_handle = self.memory_state.comparison_scroll.clone();
                 let report_for_list = report.clone();
                 let colors_copy = *colors;
+                let can_drill_down = self.drilldown_allowed();
                 let list = uniform_list("memory-comparison-rows", report.rows.len(), {
                     let report = report_for_list;
                     move |range, _, _| {
@@ -579,6 +877,9 @@ impl ImportWorkspace {
                                     &colors_copy,
                                     language,
                                     &column_widths,
+                                    &entity,
+                                    &report,
+                                    can_drill_down,
                                 ));
                             }
                         }
@@ -668,6 +969,42 @@ mod tests {
             retained_size: retained,
             ..ClassStats::default()
         }
+    }
+
+    #[::core::prelude::v1::test]
+    fn drilldown_rejects_different_tab_source_and_mapping_even_with_same_class() {
+        let dump = MemorySnapshot {
+            source_digest: "a".repeat(64),
+            classes: vec![class("example.Same", 1, None)],
+            ..MemorySnapshot::default()
+        };
+        let anchor = DrilldownSnapshot::new(7, &dump);
+        assert!(anchor.matches(7, &dump));
+        assert!(!anchor.matches(9, &dump));
+        let mut changed = dump;
+        changed.mapping_digest = Some("b".repeat(64));
+        assert!(!anchor.matches(7, &changed));
+        changed.mapping_digest = None;
+        changed.source_digest = "c".repeat(64);
+        assert!(!anchor.matches(7, &changed));
+    }
+
+    #[::core::prelude::v1::test]
+    fn diff_class_drilldown_keeps_whole_snapshot_scope_and_side_specific_counts() {
+        let mut stats = class("example.Same", 12, Some(100));
+        stats.heap_names = vec!["app".to_owned(), "zygote".to_owned()];
+        let row = drilldown_class(&stats);
+        assert!(row.is_leaf());
+        assert_eq!(row.total_count, 12);
+        assert_eq!(row.heap_name, None);
+        assert_eq!(row.class_name.as_deref(), Some("example.Same"));
+        let delta = ClassifierDelta {
+            a_count: 12,
+            b_count: 0,
+            ..ClassifierDelta::default()
+        };
+        assert_eq!(ComparisonSide::A.count(&delta), 12);
+        assert_eq!(ComparisonSide::B.count(&delta), 0);
     }
 
     #[::core::prelude::v1::test]

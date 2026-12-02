@@ -1,6 +1,7 @@
-//! Read-only stdio MCP server for one selected HPROF and an optional comparison baseline.
+//! Read-only stdio MCP for host-selected HPROFs, diagnosis receipts, or a Shark report.
 //! This binary uses the memory library; the library does not compile its protocol.
 mod args;
+mod automated;
 mod comparison;
 mod projection;
 mod protocol;
@@ -8,7 +9,7 @@ mod server;
 
 use aps_platform::CancellationToken;
 use serde_json::Value;
-use std::io::{self, BufRead, Write};
+use std::io::{self, BufRead, Read, Write};
 
 fn main() {
     if let Err(error) = run() {
@@ -20,11 +21,31 @@ fn main() {
 fn run() -> Result<(), String> {
     let options = args::args()?;
     let cancel = CancellationToken::new();
-    let mut server = server::McpServer::open(&options, &cancel)?;
+    let mut server = match options {
+        args::Mode::Hprof(options) => {
+            protocol::Server::Hprof(Box::new(server::McpServer::open(&options, &cancel)?))
+        }
+        mode => protocol::Server::Frozen(automated::FrozenEvidence::open(mode, &cancel)?),
+    };
     let stdin = io::stdin();
     let mut stdout = io::BufWriter::new(io::stdout());
-    for line in stdin.lock().lines() {
-        let line = line.map_err(|error| error.to_string())?;
+    // Limit allocation before JSON decoding, even when a client omits a newline.
+    const MAX_INPUT_BYTES: usize = 1024 * 1024;
+    let mut stdin = stdin.lock();
+    let mut line = String::new();
+    loop {
+        line.clear();
+        if (&mut stdin)
+            .take((MAX_INPUT_BYTES + 1) as u64)
+            .read_line(&mut line)
+            .map_err(|error| error.to_string())?
+            == 0
+        {
+            break;
+        }
+        if line.len() > MAX_INPUT_BYTES {
+            return Err("MCP request exceeds the bounded input budget".into());
+        }
         if line.trim().is_empty() {
             continue;
         }

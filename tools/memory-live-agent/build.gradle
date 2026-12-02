@@ -1,0 +1,28 @@
+plugins {
+    id 'com.android.application' version '9.5.2'
+}
+
+android {
+    namespace 'com.aps.memorylivefixture'
+    compileSdk 37
+    defaultConfig {
+        applicationId 'com.aps.memorylivefixture'
+        minSdk 24
+        targetSdk 35
+        versionCode 1
+        versionName '1.0'
+        testInstrumentationRunner 'com.aps.memorylivefixture.LiveAgentSmoke'
+    }
+    // This project is a debug-only test fixture, never a production APK.
+}
+
+androidComponents {
+    beforeVariants(selector().withBuildType('release')) { variant ->
+        variant.enable = false
+    }
+}
+
+dependencies {
+    debugImplementation 'com.squareup.leakcanary:leakcanary-object-watcher-android:2.14'
+    debugImplementation 'com.squareup.leakcanary:shark-android:2.14'
+}

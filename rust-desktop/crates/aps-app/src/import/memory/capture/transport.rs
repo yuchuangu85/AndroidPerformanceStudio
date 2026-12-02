@@ -23,11 +23,13 @@ use std::{
         mpsc,
     },
     thread,
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+pub(in crate::import::memory) mod diagnosis;
+pub(in crate::import::memory) mod live_agent;
 mod trace;
-pub(in crate::import::memory) use trace::{CapturedTrace, capture_trace};
+pub(in crate::import::memory) use trace::{CapturedTrace, capture_impact_trace, capture_trace};
 
 const COMMAND_TIMEOUT: Duration = Duration::from_secs(15);
 const DUMP_TIMEOUT: Duration = Duration::from_secs(120);
@@ -96,6 +98,9 @@ pub(in crate::import::memory) struct CapturedHeap {
     pub target: HeapCaptureTarget,
     pub boot_id: String,
     pub start_ticks: u64,
+    pub dump_started: Instant,
+    pub dump_finished: Instant,
+    pub apk_digests: Option<Vec<String>>,
     /// Java-SE-compatible copy produced by the host `hprof-conv`, when available.
     pub converted: Option<PathBuf>,
     /// "missing" or "failed"; the raw Android HPROF remains the analysis source.
@@ -120,6 +125,16 @@ pub(in crate::import::memory) fn capture_heap(
         client: AdbClient::new(location).with_timeout(COMMAND_TIMEOUT),
     };
     capture_with(&executor, &executable, target, root, cancel)
+}
+
+pub(in crate::import::memory) fn capture_diagnosis_heap(
+    target: &HeapCaptureTarget,
+    root: &Path,
+    expected: (&str, u64),
+    cancel: &CancellationToken,
+) -> Result<CapturedHeap, String> {
+    let probe = diagnosis::DiagnosisProbe::open(target.clone(), root, cancel)?;
+    probe.capture(root, expected, cancel)
 }
 
 /// API 35's bitmap extension is a different evidence source from ordinary
@@ -233,6 +248,21 @@ fn capture_with_options(
     bitmap: bool,
     progress: Option<&BitmapCaptureProgress>,
 ) -> Result<CapturedHeap, String> {
+    capture_with_identity(
+        executor, executable, target, root, cancel, bitmap, progress, None,
+    )
+}
+
+fn capture_with_identity(
+    executor: &impl HeapExecutor,
+    executable: &Path,
+    target: &HeapCaptureTarget,
+    root: &Path,
+    cancel: &CancellationToken,
+    bitmap: bool,
+    progress: Option<&BitmapCaptureProgress>,
+    expected: Option<&ProcessIdentity>,
+) -> Result<CapturedHeap, String> {
     validate_target(target, root)?;
     check_cancelled(cancel)?;
     let devices = executor.devices(cancel)?;
@@ -247,6 +277,9 @@ fn capture_with_options(
     // Bracket descriptor discovery with process-instance observations. A PID
     // alone, or a matching package/process name, is not a durable identity.
     let frozen = read_identity(executor, executable, target, cancel)?;
+    if expected.is_some_and(|expected| expected != &frozen) {
+        return Err("The diagnostic process restarted before heap capture.".into());
+    }
     let snapshot = executor.target_snapshot(&target.serial, cancel)?;
     verify_descriptor(target, &snapshot)?;
     check_cancelled(cancel)?;
@@ -281,6 +314,8 @@ fn capture_with_options(
         path: remote_path,
         active: true,
     };
+    let mut dump_started = Instant::now();
+    let mut dump_finished = dump_started;
     let result = (|| {
         let dump = if bitmap {
             request(executable, &target.serial, DUMP_TIMEOUT)
@@ -290,9 +325,11 @@ fn capture_with_options(
         } else {
             dump_request(executable, target, &remote.path)
         };
+        dump_started = Instant::now();
         run_checked(executor, &dump, cancel, "Dump the selected process heap")?;
         verify_identity(executor, executable, target, &frozen, cancel)?;
         let before = remote_metadata(executor, executable, target, &remote.path, cancel)?;
+        dump_finished = Instant::now();
         verify_identity(executor, executable, target, &frozen, cancel)?;
         // `adb pull` may replace the destination inode instead of writing
         // through the placeholder. Reserve the path for the transfer, but do
@@ -331,6 +368,9 @@ fn capture_with_options(
         target: target.clone(),
         boot_id: frozen.boot_id,
         start_ticks: frozen.start_ticks,
+        dump_started,
+        dump_finished,
+        apk_digests: None,
         converted: None,
         conversion_warning: None,
         memory,

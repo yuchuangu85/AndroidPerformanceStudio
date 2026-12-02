@@ -3,7 +3,9 @@ pub mod ai;
 mod benchmark;
 mod companion;
 pub mod cpu_capture;
+mod memory;
 mod output;
+mod play_memory;
 mod publish;
 pub mod scenario;
 use crate::{
@@ -26,6 +28,7 @@ const USAGE: &str = "Android Performance Studio (headless)
   aps run SCENARIO.json --device SERIAL [--approve PLAN_DIGEST] [--ai review --out REPORT.md]
   aps run macro-plan|macro-run [aps-benchmark options]
   aps mcp [--input LOCAL_FILE [--baseline BEFORE.json [--threshold-percent P]] | --artifact-url HTTPS_URL]
+  aps memory --help  (local diagnosis receipts and offline Shark reports)
   aps capabilities
 
 Without --ai review no model is called. Evidence defaults to JSON on stdout.
@@ -36,6 +39,7 @@ pub fn run(args: Vec<String>) -> Result<i32, String> {
     match args.next().as_deref() {
         Some("analyze") => analyze(args.collect()),
         Some("benchmark") => benchmark::run(args),
+        Some("memory") => memory::run(args),
         Some("capture") => match args.next().as_deref() {
             Some("cpu") => {
                 let (cpu, opts) = cpu_capture::CpuCapture::parse(args)?;

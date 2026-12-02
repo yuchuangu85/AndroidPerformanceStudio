@@ -16,9 +16,13 @@ use std::time::{Duration, Instant};
 
 pub mod bitmap;
 pub mod comparison;
+pub mod diagnosis;
+pub mod history;
+pub mod live_agent;
 pub mod model;
 pub mod presenter;
 mod regex_lite;
+pub mod shark;
 pub mod worker;
 pub use aps_hprof_engine::wire::Value as MemoryValue;
 pub use comparison::{ClassDelta, SnapshotComparison, SnapshotComparisonError, compare_snapshots};
@@ -816,6 +820,55 @@ pub(crate) fn mapping_value(mapping: &[(String, String)]) -> Result<Value, Memor
         encoded.insert(raw.clone(), Value::from(original.as_str()));
     }
     Ok(Value::Map(encoded))
+}
+
+/// Parses the class section of an R8/ProGuard mapping file into raw -> original
+/// class-name pairs. Pure so it can run on the background executor.
+pub fn parse_mapping(text: &str) -> Result<Vec<(String, String)>, String> {
+    let mut mapping: BTreeMap<String, String> = BTreeMap::new();
+    let mut lines = 0usize;
+    for raw_line in text.lines() {
+        lines += 1;
+        if lines > MAX_MAPPING_ENTRIES {
+            return Err("mapping.txt exceeds the 200,000 line import budget".into());
+        }
+        let line = raw_line.trim();
+        if line.is_empty() || line.starts_with('#') {
+            continue;
+        }
+        // Member (field/method) mappings are indented and carry no class mapping.
+        if raw_line.starts_with(' ') || raw_line.starts_with('\t') {
+            continue;
+        }
+        let Some(inner) = line.strip_suffix(':') else {
+            continue;
+        };
+        let Some(arrow) = inner.rfind(" -> ") else {
+            continue;
+        };
+        let original = inner[..arrow].trim();
+        let obfuscated = inner[arrow + 4..].trim();
+        if original.is_empty() || obfuscated.is_empty() {
+            continue;
+        }
+        if original.len() > MAX_MAPPING_NAME_BYTES || obfuscated.len() > MAX_MAPPING_NAME_BYTES {
+            return Err("mapping.txt contains a class name that exceeds the import budget".into());
+        }
+        // Last row wins exactly like the Compose linked map.
+        mapping.insert(obfuscated.to_owned(), original.to_owned());
+        if mapping.len() > MAX_MAPPING_ENTRIES {
+            return Err("mapping.txt contains more than 200,000 class mappings".into());
+        }
+    }
+    if mapping.is_empty() {
+        return Err("mapping.txt contains no class mappings".into());
+    }
+    Ok(mapping.into_iter().collect())
+}
+
+/// Returns the fingerprint of the sorted class mapping used by the heap worker.
+pub fn class_mapping_digest(mapping: &[(String, String)]) -> Result<Option<String>, MemoryError> {
+    mapping_digest(&mapping_value(mapping)?)
 }
 
 fn mapping_digest(mapping: &Value) -> Result<Option<String>, MemoryError> {

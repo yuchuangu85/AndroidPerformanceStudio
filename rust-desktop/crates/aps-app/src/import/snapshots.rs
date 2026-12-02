@@ -116,6 +116,7 @@ impl ImportWorkspace {
         else {
             return;
         };
+        self.stop_memory_live_agent(cx);
         let comparison_pair = self.memory_state.comparison_pair;
         let selected = self.memory_snapshots.remove(index);
         if let Some(previous) = self.take_active_memory_snapshot() {

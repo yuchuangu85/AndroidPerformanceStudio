@@ -572,6 +572,8 @@ impl AsRef<str> for HeapValueKind {
 pub struct ObjectReference {
     /// Field or array-edge label supplied by the engine.
     pub field_name: Option<String>,
+    /// Raw HPROF declaration owner, not the runtime class or mapped display name.
+    pub declaring_class_name: Option<String>,
     /// Root kind supplied by the engine, for example `JNI Global` or
     /// `Thread Object`. This is separate from a field edge in Android
     /// Studio's path presentation.
@@ -590,6 +592,7 @@ impl ObjectReference {
         });
         Ok(Self {
             field_name: field_name.filter(|_| root_kind.is_none()),
+            declaring_class_name: optional_string(value, "declaringClassName")?,
             root_kind,
             object_id: required_object_id(value, "targetObjectId")?,
             class_name: optional_string(value, "targetClassName")?

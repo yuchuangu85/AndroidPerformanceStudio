@@ -4,6 +4,7 @@ mod frame_page;
 mod gpu;
 pub(crate) use gpu::OpenGpuTrace;
 mod memory;
+pub(crate) use memory::{OpenVerifiedArtSource, OpenVerifiedNativeSource};
 mod menus;
 mod network;
 mod snapshots;
@@ -275,6 +276,12 @@ pub struct ImportWorkspace {
     memory_capture: memory::capture::MemoryCaptureUi,
     memory_advanced: memory::advanced::AdvancedMemoryUi,
     memory_compare: memory::live_compare::LiveCompareUi,
+    memory_diagnosis: memory::diagnosis::DiagnosisUi,
+    memory_shark: memory::leaks::OfflineSharkState,
+    memory_live_agent: memory::live_agent::LiveAgentUi,
+    memory_graphics: memory::graphics::GraphicsUi,
+    memory_history: memory::history::HistoryUi,
+    memory_drilldown_return: Option<memory::comparison::DrilldownReturn>,
     /// Loopback trace handoff to the official Perfetto UI.
     memory_viewer: crate::perfetto_viewer::ViewerServer,
     startup_capture: startup::StartupCaptureUi,
@@ -324,6 +331,12 @@ impl ImportWorkspace {
             memory_capture: memory::capture::MemoryCaptureUi::default(),
             memory_advanced: memory::advanced::AdvancedMemoryUi::default(),
             memory_compare: memory::live_compare::LiveCompareUi::default(),
+            memory_diagnosis: memory::diagnosis::DiagnosisUi::default(),
+            memory_shark: memory::leaks::OfflineSharkState::default(),
+            memory_live_agent: memory::live_agent::LiveAgentUi::default(),
+            memory_graphics: memory::graphics::GraphicsUi::default(),
+            memory_history: memory::history::HistoryUi::default(),
+            memory_drilldown_return: None,
             memory_viewer: crate::perfetto_viewer::ViewerServer::default(),
             startup_capture: startup::StartupCaptureUi::default(),
             memory_snapshots: Vec::new(),
@@ -416,6 +429,7 @@ impl ImportWorkspace {
     fn revoke_route_work(&mut self, cx: &mut Context<Self>) {
         match self.kind {
             Destination::Network => self.invalidate_network_live(cx),
+            Destination::Memory => self.stop_memory_live_agent(cx),
             Destination::Startup => self.startup_capture.cancel_pending(),
             Destination::Battery => self.invalidate_battery_capture(),
             _ => {}
@@ -830,6 +844,10 @@ impl ImportWorkspace {
     }
 
     fn cancel_work(&mut self, cx: &mut Context<Self>) {
+        if self.diagnosis_owns_heap() {
+            self.diagnosis_cancel_heap_task(cx);
+            return;
+        }
         self.import_started = None;
         self.revoke_route_work(cx);
         self.cancel.cancel();

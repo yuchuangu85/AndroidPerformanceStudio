@@ -1137,7 +1137,7 @@ fn source_pane(
                 studio::compact_text_button(
                     "source-open-in-ide",
                     language.text(TextKey::SourceOpenInIde),
-                    true,
+                    this.precise_memory_location.as_ref() != location,
                     false,
                     colors,
                 )
@@ -1155,6 +1155,85 @@ fn source_pane(
         .p(px(12.))
         .overflow_hidden()
         .child(header);
+
+    if this.precise_memory_location.as_ref() == location && location.is_some() {
+        let chinese = language.resolved() == Language::SimplifiedChinese;
+        let l = |en, zh| if chinese { zh } else { en };
+        if let Some(field) = &this.memory_field_review {
+            use super::memory_diagnosis::FieldCandidateKind;
+            let mut buttons = div().flex().flex_wrap().gap_1();
+            let add = |id: usize, title: String, index, selected| {
+                studio::compact_text_button(
+                    ("source-memory-field", id),
+                    title,
+                    true,
+                    selected,
+                    colors,
+                )
+                .on_click(
+                    cx.listener(move |this, _, _, cx| this.select_memory_field_location(index, cx)),
+                )
+            };
+            buttons = buttons.child(add(
+                0,
+                l("Declaration", "声明").into(),
+                None,
+                location == Some(&field.declaration),
+            ));
+            for (i, candidate) in field.candidates.iter().enumerate() {
+                let label = match candidate.kind {
+                    FieldCandidateKind::Write => l("Write", "写入"),
+                    FieldCandidateKind::Cleanup => l("Cleanup", "清理"),
+                };
+                let line = candidate
+                    .location
+                    .range
+                    .as_ref()
+                    .map_or(0, |r| r.start_line);
+                buttons = buttons.child(add(
+                    i + 1,
+                    format!("{label} · {line}"),
+                    Some(i),
+                    location == Some(&candidate.location),
+                ));
+            }
+            column = column
+                .child(studio::supporting(l(
+                    "Field declaration and same-owner static candidates. A candidate is not an observed write or cleanup.",
+                    "字段声明和同一声明类内的静态候选，不代表运行时实际写入或清理。"
+                ), colors))
+                .child(div().id("source-memory-field-locations").flex_shrink_0().max_h(px(106.)).overflow_y_scroll().child(buttons));
+            if field.candidates.is_empty() {
+                column = column.child(studio::supporting(
+                    l(
+                        "No supported candidates found; this does not rule out writes or cleanup.",
+                        "未找到受支持的候选，不代表没有写入或清理。",
+                    ),
+                    colors,
+                ));
+            }
+            if field.truncated {
+                column = column.child(studio::supporting(
+                    l(
+                        "Scan limit reached; candidates may be omitted.",
+                        "已达到扫描上限，可能遗漏候选。",
+                    ),
+                    colors,
+                ));
+            }
+        }
+        if let Some(method) = &this.verified_art_method {
+            let label = if location.is_some_and(|location| location.range.is_some()) {
+                l("ART sampled frame position", "ART 采样帧位置")
+            } else {
+                l(
+                    "Verified ART method · no reliable sampled line",
+                    "已校验 ART 方法 · 无可靠采样行号",
+                )
+            };
+            column = column.child(studio::supporting(format!("{label} · {method}"), colors));
+        }
+    }
 
     if let Some(snapshot) = this.location_snapshot.as_ref().or(this.snapshot.as_ref()) {
         let provider = language.text(TextKey::SourceProviderLocal).to_owned();
@@ -1179,12 +1258,36 @@ fn source_pane(
         );
         column = column.child(
             div()
+                .flex()
+                .items_center()
+                .gap_2()
                 .w_full()
-                .text_size(px(FONT_SUPPORTING))
-                .text_color(colors.secondary_text)
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .child(crate::studio::selectable(summary)),
+                .child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .text_size(px(FONT_SUPPORTING))
+                        .text_color(colors.secondary_text)
+                        .whitespace_nowrap()
+                        .text_ellipsis()
+                        .child(crate::studio::selectable(summary)),
+                )
+                .child(
+                    studio::compact_text_button(
+                        "source-copy-memory-build-identity",
+                        if language == Language::SimplifiedChinese {
+                            "复制源码快照标识"
+                        } else {
+                            "Copy source snapshot identity"
+                        },
+                        snapshot.index_complete,
+                        false,
+                        colors,
+                    )
+                    .on_click(
+                        cx.listener(|this, _, _, cx| this.copy_memory_build_source_identity(cx)),
+                    ),
+                ),
         );
     }
 

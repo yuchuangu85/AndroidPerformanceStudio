@@ -10,6 +10,7 @@ enum MemoryPhase3Mode {
     LifecycleRule,
     LeakCanaryShark,
     NativeHeap,
+    Diagnosis,
 }
 
 impl MemoryPhase3Mode {
@@ -19,6 +20,7 @@ impl MemoryPhase3Mode {
             Self::LifecycleRule => "memory-lifecycle-rule",
             Self::LeakCanaryShark => "memory-leakcanary-shark",
             Self::NativeHeap => "memory-native-heap",
+            Self::Diagnosis => "memory-diagnosis-evidence",
         }
     }
 }
@@ -27,6 +29,8 @@ const MEMORY_HPROF_GROWTH_INSTRUCTIONS: &str = "HPROF growth analysis: compare o
 const MEMORY_LIFECYCLE_RULE_INSTRUCTIONS: &str = "Lifecycle-rule analysis: apply only the deterministic ruleId and ruleVersion supplied in memory-lifecycle-rule. A rule match is a heuristic candidate, not a confirmed leak, and the evidence does not establish causal ownership. Do not infer HPROF object identity, source locations, or another evidence channel. Findings must cite memory-lifecycle-rule or a supplied memory candidate, but never both.";
 const MEMORY_LEAKCANARY_SHARK_INSTRUCTIONS: &str = "LeakCanary/Shark analysis: treat memory-leakcanary-shark as external evidence and claim only its supplied status and reference-chain status. Do not upgrade external status into a Java heap proof, reconstruct omitted chain nodes, or infer source causality. Findings must cite memory-leakcanary-shark or a supplied memory candidate, but never both.";
 const MEMORY_NATIVE_HEAP_INSTRUCTIONS: &str = "Native heap analysis: sampledNetBytes are sampled native allocation deltas only. They are not Java retained size and do not represent the exact live heap. Preserve sampling and coverage limits; do not infer Java object identity, HPROF leaks, or source causality. Findings must cite memory-native-heap or a supplied memory candidate, but never both.";
+
+const MEMORY_DIAGNOSIS_INSTRUCTIONS: &str = "Memory diagnosis: cite the supplied evidence ID for every finding. Separate observations, hypotheses, limitations, and proposed checks. For A/B compare the distributions of cooldown-minus-baseline deltas, after versus before. Missing metrics and partial coverage are unknown, not zero or absence. A smaller PSS alone is not proof of a repair. External Shark counts are producer claims rather than APS HPROF findings. Do not infer root cause, object identity, source paths or lines; no tools or source attachments are authorized.";
 
 /// Bounded analysis evidence chosen by a profiler adapter, not unrestricted input.
 #[derive(Clone)]
@@ -87,6 +91,16 @@ impl AnalysisRequest {
         self.phase3_mode().map(MemoryPhase3Mode::evidence_kind)
     }
 
+    pub(crate) fn has_memory_diagnosis_evidence(&self) -> bool {
+        self.evidence
+            .iter()
+            .any(|item| item.kind == MemoryPhase3Mode::Diagnosis.evidence_kind())
+    }
+
+    pub(crate) fn has_phase3_evidence(&self) -> bool {
+        self.evidence.iter().any(|item| is_phase3_kind(&item.kind))
+    }
+
     fn phase3_mode(&self) -> Option<MemoryPhase3Mode> {
         if self.profiler != "memory" {
             return None;
@@ -98,6 +112,7 @@ impl AnalysisRequest {
                 "memory-lifecycle-rule" => MemoryPhase3Mode::LifecycleRule,
                 "memory-leakcanary-shark" => MemoryPhase3Mode::LeakCanaryShark,
                 "memory-native-heap" => MemoryPhase3Mode::NativeHeap,
+                "memory-diagnosis-evidence" => MemoryPhase3Mode::Diagnosis,
                 _ => continue,
             };
             if mode.is_some_and(|current| current != next) {
@@ -140,6 +155,7 @@ impl AnalysisRequest {
             Some(MemoryPhase3Mode::LifecycleRule) => MEMORY_LIFECYCLE_RULE_INSTRUCTIONS,
             Some(MemoryPhase3Mode::LeakCanaryShark) => MEMORY_LEAKCANARY_SHARK_INSTRUCTIONS,
             Some(MemoryPhase3Mode::NativeHeap) => MEMORY_NATIVE_HEAP_INSTRUCTIONS,
+            Some(MemoryPhase3Mode::Diagnosis) => MEMORY_DIAGNOSIS_INSTRUCTIONS,
             None if self.candidates.is_empty() => MEMORY_HPROF_INSTRUCTIONS,
             None => MEMORY_HPROF_SOURCE_INSTRUCTIONS,
         }
@@ -159,7 +175,7 @@ impl AnalysisRequest {
                 .iter()
                 .any(|e| matches!(e.kind.as_str(), "frame-trace-probe" | "frame-optimization")))
             || self.is_memory_hprof()
-            || self.memory_phase3_mode().is_some()
+            || self.has_phase3_evidence()
     }
 
     pub fn is_frame_optimization(&self) -> bool {
@@ -229,6 +245,15 @@ impl AnalysisRequest {
                 bounded_text(snippet, 16 * 1024)?;
             }
         }
+        if self.phase3_mode() == Some(MemoryPhase3Mode::Diagnosis)
+            && (self.evidence.len() != 1
+                || self.mcp.is_some()
+                || !self.candidates.is_empty()
+                || self.evidence[0].payload["evidenceId"].as_str()
+                    != Some(self.evidence[0].id.as_str()))
+        {
+            return Err(AiError::InvalidContext);
+        }
         // Generic memory contexts may still carry the existing source-workspace
         // candidate contract. HPROF/Phase 3 requests apply their stricter
         // source-binding rules below; do not broaden the old memory-summary
@@ -239,12 +264,7 @@ impl AnalysisRequest {
         {
             return Err(AiError::InvalidContext);
         }
-        if self.memory_phase3_mode().is_none()
-            && self
-                .evidence
-                .iter()
-                .any(|evidence| is_phase3_kind(&evidence.kind))
-        {
+        if self.memory_phase3_mode().is_none() && self.has_phase3_evidence() {
             return Err(AiError::InvalidContext);
         }
         if self
@@ -476,6 +496,7 @@ fn is_phase3_kind(kind: &str) -> bool {
             | "memory-lifecycle-rule"
             | "memory-leakcanary-shark"
             | "memory-native-heap"
+            | "memory-diagnosis-evidence"
     )
 }
 
@@ -485,8 +506,231 @@ fn validate_phase3_payload(kind: &str, value: &Value) -> Result<(), AiError> {
         "memory-lifecycle-rule" => validate_lifecycle_payload(value),
         "memory-leakcanary-shark" => validate_leakcanary_payload(value),
         "memory-native-heap" => validate_native_heap_payload(value),
+        "memory-diagnosis-evidence" => validate_diagnosis_payload(value),
         _ => Ok(()),
     }
+}
+
+fn validate_diagnosis_payload(value: &Value) -> Result<(), AiError> {
+    fn keys(value: &Value, keys: &[&str]) -> Result<(), AiError> {
+        exact_keys(value, keys).map_err(|_| AiError::InvalidContext)
+    }
+    fn numbers(value: &Value, keys: &[&str], nullable: bool) -> Result<(), AiError> {
+        for &key in keys {
+            if !(nullable && value[key].is_null()) {
+                unsigned(value, key)?;
+            }
+        }
+        Ok(())
+    }
+    keys(
+        value,
+        &["schema", "kind", "evidenceId", "limitations", "observed"],
+    )?;
+    enum_text(value, "schema", &["aps-memory-diagnosis-evidence-v1"])?;
+    let limitations = array(value, "limitations", 2)?;
+    if limitations.iter().map(Value::as_str).ne([
+        Some("Not proof of a leak, causal attribution, source location, or successful repair."),
+        Some("Unavailable metrics remain null. Not reported is not proof of absence."),
+    ]) {
+        return Err(AiError::InvalidContext);
+    }
+
+    let observed = &value["observed"];
+    let stages = ["baseline", "reproduce", "cooldown"];
+    match value["kind"].as_str() {
+        Some("summary") => {
+            keys(
+                observed,
+                &[
+                    "state",
+                    "endedMs",
+                    "samplingIntervalMs",
+                    "installedBuildObserved",
+                    "stages",
+                    "heaps",
+                ],
+            )?;
+            enum_text(
+                observed,
+                "state",
+                &[
+                    "recording",
+                    "completed",
+                    "partial",
+                    "cancelled",
+                    "interrupted",
+                ],
+            )?;
+            numbers(observed, &["endedMs"], true)?;
+            unsigned(observed, "samplingIntervalMs")?;
+            boolean(observed, "installedBuildObserved")?;
+            for row in array(observed, "stages", 3)? {
+                keys(
+                    row,
+                    &[
+                        "stage",
+                        "startMs",
+                        "sampleCount",
+                        "successfulSamples",
+                        "latestPssKiB",
+                        "latestRssKiB",
+                    ],
+                )?;
+                enum_text(row, "stage", &stages)?;
+                numbers(row, &["startMs", "sampleCount", "successfulSamples"], false)?;
+                numbers(row, &["latestPssKiB", "latestRssKiB"], true)?;
+            }
+            for row in array(observed, "heaps", 12)? {
+                keys(
+                    row,
+                    &[
+                        "sha256",
+                        "stage",
+                        "startMs",
+                        "endMs",
+                        "installedBuildObserved",
+                        "observation",
+                    ],
+                )?;
+                digest_field(row, "sha256")?;
+                enum_text(row, "stage", &stages)?;
+                numbers(row, &["startMs", "endMs"], false)?;
+                boolean(row, "installedBuildObserved")?;
+                let measured = &row["observation"];
+                if !measured.is_null() {
+                    let metrics = [
+                        "objects",
+                        "shallowBytes",
+                        "retainedBytes",
+                        "leakCandidates",
+                        "destroyedActivities",
+                    ];
+                    keys(
+                        measured,
+                        &[
+                            "objects",
+                            "shallowBytes",
+                            "retainedBytes",
+                            "leakCandidates",
+                            "destroyedActivities",
+                            "holdingFieldCoverageComplete",
+                            "holdingFieldCandidateGroups",
+                        ],
+                    )?;
+                    numbers(measured, &metrics, true)?;
+                    boolean(measured, "holdingFieldCoverageComplete")?;
+                    unsigned(measured, "holdingFieldCandidateGroups")?;
+                }
+            }
+        }
+        Some("comparison") => {
+            keys(
+                observed,
+                &[
+                    "direction",
+                    "withinRunDelta",
+                    "beforeRounds",
+                    "afterRounds",
+                    "installedBuildsObserved",
+                    "metrics",
+                    "representativeHoldingFieldCounts",
+                    "holdingFieldsTruncated",
+                ],
+            )?;
+            enum_text(observed, "direction", &["after_vs_before"])?;
+            enum_text(observed, "withinRunDelta", &["cooldown_minus_baseline"])?;
+            numbers(observed, &["beforeRounds", "afterRounds"], false)?;
+            boolean(observed, "installedBuildsObserved")?;
+            boolean(observed, "holdingFieldsTruncated")?;
+            let metrics = &observed["metrics"];
+            let names = [
+                "pssKiB",
+                "rssKiB",
+                "heapObjects",
+                "shallowBytes",
+                "retainedBytes",
+                "leakCandidates",
+                "destroyedActivities",
+            ];
+            keys(metrics, &names)?;
+            for name in names {
+                let row = &metrics[name];
+                if row.is_null() {
+                    continue;
+                }
+                keys(
+                    row,
+                    &[
+                        "beforeMedian",
+                        "afterMedian",
+                        "beforeMin",
+                        "afterMin",
+                        "beforeMax",
+                        "afterMax",
+                        "beforeRounds",
+                        "afterRounds",
+                    ],
+                )?;
+                for key in [
+                    "beforeMedian",
+                    "afterMedian",
+                    "beforeMin",
+                    "afterMin",
+                    "beforeMax",
+                    "afterMax",
+                ] {
+                    let text = row[key].as_str().ok_or(AiError::InvalidContext)?;
+                    if text.parse::<i128>().map(|n| n.to_string()).as_deref() != Ok(text) {
+                        return Err(AiError::InvalidContext);
+                    }
+                }
+                numbers(row, &["beforeRounds", "afterRounds"], false)?;
+            }
+            let counts = [
+                "beforeReported",
+                "beforeEligible",
+                "afterReported",
+                "afterEligible",
+            ];
+            for row in array(observed, "representativeHoldingFieldCounts", 24)? {
+                keys(row, &counts)?;
+                numbers(row, &counts, false)?;
+            }
+        }
+        Some("externalShark") => {
+            keys(
+                observed,
+                &[
+                    "producer",
+                    "reportSha256",
+                    "declaresHprofDigest",
+                    "findingsTotal",
+                    "findingsIncluded",
+                    "chainsTruncated",
+                ],
+            )?;
+            enum_text(observed, "producer", &["Shark", "LeakCanary"])?;
+            digest_field(observed, "reportSha256")?;
+            boolean(observed, "declaresHprofDigest")?;
+            boolean(observed, "chainsTruncated")?;
+            numbers(observed, &["findingsTotal", "findingsIncluded"], false)?;
+        }
+        _ => return Err(AiError::InvalidContext),
+    }
+    let mut unsigned = value.clone();
+    unsigned
+        .as_object_mut()
+        .ok_or(AiError::InvalidContext)?
+        .remove("evidenceId");
+    let bytes =
+        aps_json::to_vec(&unsigned, json_limits(32 * 1024)).map_err(|_| AiError::InputLimit)?;
+    let digest = SourceDigest::hash_reader(bytes.as_slice(), 32 * 1024)
+        .map_err(|_| AiError::InvalidContext)?
+        .to_hex();
+    (value["evidenceId"].as_str() == Some(format!("memory-diagnosis:{digest}").as_str()))
+        .then_some(())
+        .ok_or(AiError::InvalidContext)
 }
 
 fn validate_growth_payload(value: &Value) -> Result<(), AiError> {
@@ -1919,6 +2163,7 @@ pub(crate) mod tests {
                 ),
                 ("coverage", coverage),
             ]),
+            MemoryPhase3Mode::Diagnosis => unreachable!("uses shared projection fixture"),
             MemoryPhase3Mode::NativeHeap => object([
                 ("policyVersion", "aps-memory-native-heap-v1".into()),
                 ("sampleCount", 8.into()),

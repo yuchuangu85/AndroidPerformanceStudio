@@ -1,0 +1,24 @@
+{
+  "format": "aps-shark-report",
+  "schemaVersion": 1,
+  "producer": "Shark",
+  "producerVersion": "2.14",
+  "hprofSha256": null,
+  "coverage": {
+    "findingsTotal": 1,
+    "findingsIncluded": 1,
+    "chainsTruncated": false
+  },
+  "findings": [
+    {
+      "signature": "example-screen-retention",
+      "className": "example.Screen",
+      "retainedBytes": 4096,
+      "objectId": null,
+      "chain": [
+        {"className": "example.Registry", "fieldName": null, "nodeKind": "GC Root"},
+        {"className": "example.Screen", "fieldName": "screen", "nodeKind": "Instance field"}
+      ]
+    }
+  ]
+}

@@ -63,6 +63,7 @@ struct LoadedHeap {
     snapshot: Arc<aps_memory::MemorySnapshot>,
     import_duration: Duration,
     conversion_warning: Option<&'static str>,
+    diagnosis: Option<(aps_memory::diagnosis::DiagnosisSession, PathBuf)>,
 }
 
 static HISTORY_COMMIT: Mutex<()> = Mutex::new(());
@@ -145,13 +146,18 @@ fn load_capture(
     target: &HeapCaptureTarget,
     root: &Path,
     cancel: &CancellationToken,
+    diagnosis: Option<super::diagnosis::DiagnosisCapture>,
 ) -> Result<LoadedHeap, UiText> {
     if !memory_worker_executable()?.is_file() {
         return Err(aps_memory::MemoryError::WorkerUnavailable
             .to_string()
             .into());
     }
-    let artifact = Arc::new(transport::capture_heap(target, root, cancel)?);
+    let artifact = Arc::new(if let Some(diagnosis) = &diagnosis {
+        transport::capture_diagnosis_heap(target, root, diagnosis.expected_instance(), cancel)?
+    } else {
+        transport::capture_heap(target, root, cancel)?
+    });
     let started = Instant::now();
     let (session, page) = open_selected(
         Destination::Memory,
@@ -168,6 +174,9 @@ fn load_capture(
         .snapshot(cancel)
         .map_err(|error| UiText::from(error.to_string()))?;
     let conversion_warning = artifact.conversion_warning;
+    let diagnosis = diagnosis
+        .map(|lease| lease.retain(&artifact, &snapshot, cancel))
+        .transpose()?;
     Ok(LoadedHeap {
         artifact,
         session,
@@ -175,6 +184,7 @@ fn load_capture(
         snapshot: Arc::new(snapshot),
         import_duration: started.elapsed(),
         conversion_warning,
+        diagnosis,
     })
 }
 
@@ -185,9 +195,14 @@ impl ImportWorkspace {
         pid: Option<u32>,
         cx: &mut Context<Self>,
     ) {
-        if self.memory_capture.select(serial, pid) && self.memory_capture.in_progress {
+        if self.memory_capture.select(serial, pid)
+            && self.memory_capture.in_progress
+            && !self.diagnosis_owns_heap()
+        {
             self.cancel_work(cx);
         }
+        self.diagnosis_selected_target_changed(cx);
+        self.memory_live_agent_target_changed(cx);
         cx.notify();
     }
 
@@ -197,14 +212,20 @@ impl ImportWorkspace {
         processes: &[AndroidApplicationProcess],
         cx: &mut Context<Self>,
     ) {
-        if self.memory_capture.apply_lists(devices, processes) && self.memory_capture.in_progress {
+        if self.memory_capture.apply_lists(devices, processes)
+            && self.memory_capture.in_progress
+            && !self.diagnosis_owns_heap()
+        {
             self.cancel_work(cx);
         }
+        self.diagnosis_selected_target_changed(cx);
+        self.memory_live_agent_target_changed(cx);
         cx.notify();
     }
 
     pub(super) fn memory_capture_block_reason(&self) -> Option<UiText> {
-        if self.busy
+        if self.diagnosis_heap_unavailable()
+            || self.busy
             || self.export_busy
             || self.memory_state.loading
             || self.memory_state.instances_loading
@@ -264,6 +285,15 @@ impl ImportWorkspace {
             .target
             .clone()
             .expect("capture target is available");
+        let diagnosis = match self.diagnosis_begin_heap() {
+            Ok(value) => value,
+            Err(error) => {
+                self.error = Some(error.into());
+                cx.notify();
+                return;
+            }
+        };
+        self.stop_memory_live_agent(cx);
         self.cancel.cancel();
         self.cancel = CancellationToken::new();
         self.generation += 1;
@@ -282,14 +312,23 @@ impl ImportWorkspace {
         let task_target = target.clone();
         let task = cx
             .background_executor()
-            .spawn(async move { load_capture(&task_target, &root, &cancel) });
+            .spawn(async move { load_capture(&task_target, &root, &cancel, diagnosis) });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             this.update(cx, |this, cx| {
-                if this.generation != generation
-                    || !this.memory_capture.in_progress
-                    || this.memory_capture.target.as_ref() != Some(&target)
-                {
+                if this.generation != generation || !this.memory_capture.in_progress {
+                    return;
+                }
+                if this.memory_capture.target.as_ref() != Some(&target) {
+                    if this.diagnosis_owns_heap() {
+                        this.busy = false;
+                        this.memory_capture.in_progress = false;
+                        this.memory_state.loading_message = None;
+                        this.diagnosis_heap_result(
+                            result.ok().and_then(|loaded| loaded.diagnosis),
+                            cx,
+                        );
+                    }
                     return;
                 }
                 this.busy = false;
@@ -297,6 +336,8 @@ impl ImportWorkspace {
                 this.memory_state.loading_message = None;
                 match result {
                     Ok(loaded) => {
+                        let archived_path = loaded.diagnosis.as_ref().map(|(_, path)| path.clone());
+                        this.diagnosis_heap_result(loaded.diagnosis, cx);
                         let Some(id) = snapshots::new_memory_snapshot_id() else {
                             this.error =
                                 Some(snapshots::memory_identity_exhausted_message(this.language));
@@ -313,17 +354,23 @@ impl ImportWorkspace {
                             previous.state.dominator_loading.clear();
                             this.memory_snapshots.push(previous);
                         }
-                        this.path = Some(loaded.artifact.path.clone());
+                        this.path =
+                            Some(archived_path.unwrap_or_else(|| loaded.artifact.path.clone()));
                         this.session = Some(loaded.session);
                         this.page = Some(loaded.page);
                         this.session_id = Some(new_session_id());
                         this.memory_snapshot_id = Some(id);
+                        let stay_in_diagnosis =
+                            this.memory_state.view_mode == super::MemoryViewMode::Diagnosis;
                         this.memory_state = MemoryState::new();
                         this.memory_state.reset_for_snapshot(
                             loaded.snapshot,
                             super::snapshot_label(&loaded.artifact.path),
                         );
                         this.memory_state.capture_artifact = Some(loaded.artifact);
+                        if stay_in_diagnosis {
+                            this.memory_state.view_mode = super::MemoryViewMode::Diagnosis;
+                        }
                         let mut notice = this.language.format(
                             TextKey::MemoryPageCaptureComplete,
                             &[("process", &target.process_name), ("pid", &target.pid)],
@@ -342,6 +389,7 @@ impl ImportWorkspace {
                         this.retain_memory_capture_history(history_artifact, history_digest, cx);
                     }
                     Err(error) => {
+                        this.diagnosis_heap_result(None, cx);
                         this.error = Some(UiText::format(
                             TextKey::MemoryPageCaptureFailed,
                             [("detail", error)],
@@ -738,16 +786,27 @@ mod tests {
         let capture = runtime_method(source, "capture_memory_heap");
         let preparation = capture.split("cx.spawn(").next().unwrap();
         assert!(preparation.contains("self.cancel.cancel();self.cancel=CancellationToken::new();self.generation+=1;letgeneration=self.generation;letcancel=self.cancel.clone();"));
-        assert!(preparation.contains("load_capture(&task_target,&root,&cancel)"));
-        let publication = publication_after_guard(&capture, "this.generation!=generation||!this.memory_capture.in_progress||this.memory_capture.target.as_ref()!=Some(&target)")
-            .expect("capture must reject cancellation and changed targets before any state update");
+        assert!(preparation.contains("load_capture(&task_target,&root,&cancel,diagnosis)"));
+        let publication = publication_after_guard(
+            &capture,
+            "this.generation!=generation||!this.memory_capture.in_progress",
+        )
+        .expect("capture must reject stale task completions before any state update");
+        assert!(
+            publication
+                .find("ifthis.memory_capture.target.as_ref()!=Some(&target)")
+                .unwrap()
+                < publication
+                    .find("this.memory_snapshot_id=Some(id);")
+                    .unwrap()
+        );
         assert!(publication.contains("this.memory_snapshot_id=Some(id);"));
         assert!(publication.contains("this.memory_state.capture_artifact=Some(loaded.artifact);"));
         assert!(publication.contains("Err(error)=>"));
         for name in ["set_memory_capture_target", "apply_memory_capture_targets"] {
             let target_update = runtime_method(source, name);
             assert!(
-                target_update.contains("&&self.memory_capture.in_progress{self.cancel_work(cx);}"),
+                target_update.contains("&&self.memory_capture.in_progress&&!self.diagnosis_owns_heap(){self.cancel_work(cx);}"),
                 "{name}: revoke in-flight capture on target changes"
             );
         }

@@ -12,5 +12,10 @@
   "memory_diff_before_shallow": "之前 Shallow 大小",
   "memory_diff_after_shallow": "之后 Shallow 大小",
   "memory_diff_delta_shallow": "Δ Shallow 大小",
-  "memory_diff_gc_root_path": "GC Root 路径"
+  "memory_diff_gc_root_path": "GC Root 路径",
+  "memory_diff_open_a": "查看 A",
+  "memory_diff_open_b": "查看 B",
+  "memory_diff_back_to_comparison": "返回快照差异",
+  "memory_diff_back_to_findings": "返回泄漏疑点",
+  "memory_diff_drilldown_unavailable": "所选快照中没有可查看的该类数据。"
 }

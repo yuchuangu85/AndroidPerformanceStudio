@@ -84,6 +84,11 @@ pub fn build(
     if direct && question.is_none() {
         return Err(ChatError::QuestionLimit);
     }
+    if let Some(request) = context.filter(|context| context.has_memory_diagnosis_evidence()) {
+        // Diagnosis cannot gain source context even if the caller would
+        // normally strip it for a source-disabled prompt.
+        request.validate().map_err(|_| ChatError::InvalidContext)?;
+    }
     let effective_context = context.map(|context| {
         let mut request = context.clone();
         if !include_source {
@@ -93,8 +98,8 @@ pub fn build(
         request
     });
     let context = effective_context.as_ref();
-    if let Some(context) = context
-        .filter(|context| context.is_memory_hprof() || context.memory_phase3_mode().is_some())
+    if let Some(context) =
+        context.filter(|context| context.is_memory_hprof() || context.has_phase3_evidence())
     {
         context.validate().map_err(|error| match error {
             crate::AiError::InputLimit => ChatError::InputLimit,
@@ -129,8 +134,8 @@ pub fn build(
     if !direct && evidence.len() > 100 || candidates.len() > 100 {
         return Err(ChatError::InputLimit);
     }
-    let memory_protocol = context
-        .is_some_and(|context| context.is_memory_hprof() || context.memory_phase3_mode().is_some());
+    let memory_protocol =
+        context.is_some_and(|context| context.is_memory_hprof() || context.has_phase3_evidence());
     let mut instructions = instructions(direct, language);
     if memory_protocol {
         instructions = format!(
@@ -594,6 +599,27 @@ mod tests {
                 .instructions
                 .contains(crate::model::MEMORY_HPROF_INSTRUCTIONS)
         );
+    }
+
+    #[test]
+    fn wrong_profiler_or_mixed_phase3_evidence_fails_closed() {
+        let mut request = context();
+        request.evidence[0].kind = "memory-native-heap".into();
+        request.evidence[0].payload = crate::model::tests::native_heap_phase3_payload();
+        request.profiler = "not-memory".into();
+        assert!(matches!(
+            build(Some(&request), None, &[], false, ReportLanguage::Auto),
+            Err(ChatError::InvalidContext)
+        ));
+        request.profiler = "memory".into();
+        let mut second = request.evidence[0].clone();
+        second.id = "shark".into();
+        second.kind = "memory-leakcanary-shark".into();
+        request.evidence.push(second);
+        assert!(matches!(
+            build(Some(&request), None, &[], false, ReportLanguage::Auto),
+            Err(ChatError::InvalidContext)
+        ));
     }
 
     #[test]

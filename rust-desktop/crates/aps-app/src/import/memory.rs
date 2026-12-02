@@ -3,22 +3,30 @@
 //! All heap analysis runs in the isolated `aps-memory` worker; this module owns
 //! the GPUI state machine, background queries and the Compose-shaped page.
 pub(super) mod advanced;
+pub(crate) use advanced::{OpenVerifiedArtSource, OpenVerifiedNativeSource};
 pub(super) mod ai;
 pub(super) mod auxiliary;
 pub(super) mod capture;
 pub(super) mod classes;
 pub(super) mod comparison;
 pub(super) mod dashboard;
+pub(super) mod diagnosis;
 pub(super) mod dominators;
 pub(super) mod exports;
+pub(super) mod graphics;
+pub(super) mod history;
 pub(super) mod inspector;
 pub(super) mod leaks;
+pub(super) mod live_agent;
 pub(super) mod live_compare;
 pub(super) mod mapping;
 pub(crate) mod menus;
 pub(super) mod phase3;
+mod retest;
 pub(super) mod state;
 pub(super) mod toolbar;
+mod usage;
+mod usage_java;
 pub(super) mod widgets;
 
 #[cfg(debug_assertions)]
@@ -71,6 +79,11 @@ impl ImportWorkspace {
         window: &mut Window,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        // Snapshot restore and asynchronous capture can replace MemoryState
+        // without passing through the toolbar's view-mode setter.
+        if self.memory_state.view_mode != MemoryViewMode::LeakAnalysis {
+            self.stop_memory_live_agent(cx);
+        }
         let colors = studio::StudioColors::from_theme(cx);
         let mut root = div()
             .id("memory-profiler-workspace")
@@ -83,7 +96,10 @@ impl ImportWorkspace {
         root = root
             .child(self.render_memory_toolbar(window, &colors, cx))
             .child(studio::divider(&colors));
-        if self.memory_state.view_mode != MemoryViewMode::LiveCompare {
+        if !matches!(
+            self.memory_state.view_mode,
+            MemoryViewMode::LiveCompare | MemoryViewMode::Diagnosis | MemoryViewMode::History
+        ) {
             root = root
                 .child(self.render_memory_snapshot_tabs(&colors, cx))
                 .child(studio::divider(&colors));
@@ -94,10 +110,12 @@ impl ImportWorkspace {
             MemoryViewMode::Dominators => self.render_memory_dominators(window, &colors, cx),
             MemoryViewMode::Diff => self.render_memory_comparison(&colors, cx),
             MemoryViewMode::BitmapDump => self.render_memory_bitmaps(&colors, cx),
-            MemoryViewMode::NativeHeap => self.render_memory_native_heap(&colors, cx),
-            MemoryViewMode::SampledArt => self.render_memory_art_samples(&colors, cx),
+            MemoryViewMode::NativeHeap => self.render_memory_native_heap(window, &colors, cx),
+            MemoryViewMode::SampledArt => self.render_memory_art_samples(window, &colors, cx),
             MemoryViewMode::LeakAnalysis => self.render_memory_leak_analysis(&colors, cx),
             MemoryViewMode::LiveCompare => self.render_memory_live_compare(window, &colors, cx),
+            MemoryViewMode::Diagnosis => self.render_memory_diagnosis(window, &colors, cx),
+            MemoryViewMode::History => self.render_memory_history(window, &colors, cx),
         };
         root.child(content)
             .child(self.render_memory_status(&colors, cx))
@@ -114,9 +132,16 @@ impl ImportWorkspace {
             }
             return;
         }
+        if mode != MemoryViewMode::LeakAnalysis {
+            self.stop_memory_live_agent(cx);
+        }
+        self.memory_drilldown_return = None;
         self.memory_state.view_mode = mode;
         if mode == MemoryViewMode::LiveCompare {
             self.memory_compare_enter(cx);
+        }
+        if mode == MemoryViewMode::Diagnosis {
+            self.diagnosis_refresh(cx);
         }
         if mode == MemoryViewMode::Dominators && self.memory_state.snapshot.is_some() {
             self.memory_resume_dominator_queries(cx);
@@ -997,6 +1022,7 @@ impl ImportWorkspace {
             "dominators" => MemoryViewMode::Dominators,
             "diff" => MemoryViewMode::Diff,
             "leaks" => MemoryViewMode::LeakAnalysis,
+            "history" => MemoryViewMode::History,
             "bitmaps" => MemoryViewMode::BitmapDump,
             "native" => MemoryViewMode::NativeHeap,
             "art" => MemoryViewMode::SampledArt,

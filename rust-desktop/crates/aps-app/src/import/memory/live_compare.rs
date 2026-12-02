@@ -216,6 +216,9 @@ impl LiveCompareUi {
 }
 
 impl ImportWorkspace {
+    pub(super) fn memory_live_comparison_running(&self) -> bool {
+        self.memory_compare.running()
+    }
     pub(super) fn memory_compare_enter(&mut self, cx: &mut Context<Self>) {
         // Discovery is explicit: entering the view refreshes once and the Refresh
         // button re-runs it. A background poll cannot detect attach/detach through
@@ -304,6 +307,9 @@ impl ImportWorkspace {
     }
 
     fn memory_compare_start(&mut self, cx: &mut Context<Self>) {
+        if self.diagnosis_is_active() {
+            return;
+        }
         let state = &mut self.memory_compare;
         if !state.targets_editable() {
             return;
@@ -558,6 +564,77 @@ fn discover_processes(
         }
     }
     row
+}
+
+pub(super) struct DiagnosisMeminfo {
+    pub raw: String,
+    pub pss: Option<u64>,
+    pub rss: Option<u64>,
+    pub swap_pss: Option<u64>,
+    pub breakdown: aps_memory::diagnosis::usage::MemoryBreakdown,
+}
+
+pub(super) fn diagnosis_meminfo(
+    executable: &Path,
+    target: &super::capture::transport::HeapCaptureTarget,
+    cancel: &CancellationToken,
+) -> Result<DiagnosisMeminfo, String> {
+    let sample = read_sample(
+        executable,
+        &Target {
+            serial: target.serial.clone(),
+            device_name: target.serial.clone(),
+            pid: target.pid,
+            process_name: target.process_name.clone(),
+            package_name: target.package_name.clone(),
+        },
+        cancel,
+    )?;
+    let metric = |measure: &str| {
+        [MetricSection::Summary, MetricSection::Detail]
+            .into_iter()
+            .find_map(|section| {
+                sample
+                    .metrics
+                    .get(&MetricKey {
+                        section,
+                        category: "Total".into(),
+                        measure: measure.into(),
+                        unit: meminfo::MetricUnit::Kib,
+                    })
+                    .copied()
+            })
+    };
+    Ok(DiagnosisMeminfo {
+        breakdown: summary_pss_breakdown(&sample),
+        pss: metric("PSS"),
+        rss: metric("RSS"),
+        swap_pss: metric("Swap PSS"),
+        raw: sample.raw,
+    })
+}
+
+fn summary_pss_breakdown(sample: &MeminfoSample) -> aps_memory::diagnosis::usage::MemoryBreakdown {
+    let pss = |category: &str| {
+        sample
+            .metrics
+            .get(&MetricKey {
+                section: MetricSection::Summary,
+                category: category.into(),
+                measure: "PSS".into(),
+                unit: meminfo::MetricUnit::Kib,
+            })
+            .copied()
+    };
+    aps_memory::diagnosis::usage::MemoryBreakdown {
+        java_heap_kib: pss("Java Heap"),
+        native_heap_kib: pss("Native Heap"),
+        graphics_kib: pss("Graphics"),
+        code_kib: pss("Code"),
+        stack_kib: pss("Stack"),
+        private_other_kib: pss("Private Other"),
+        system_kib: pss("System"),
+    }
 }
 
 fn sample_request(executable: &Path, target: &Target) -> Result<ProcessRequest, String> {
@@ -840,5 +917,38 @@ mod tests {
         assert_eq!(series.samples.len(), HISTORY_POINTS);
         series.record(HISTORY_WINDOW * 2, Err("test".into()));
         assert_eq!(series.samples.len(), 1);
+    }
+}
+
+#[cfg(test)]
+mod diagnosis_categories_tests {
+    use super::*;
+
+    #[::core::prelude::v1::test]
+    fn categories_only_use_app_summary_pss_and_keep_absence_distinct_from_zero() {
+        let mut sample = MeminfoSample {
+            raw: String::new(),
+            metrics: BTreeMap::new(),
+        };
+        for (section, category, measure, value) in [
+            (MetricSection::Detail, "Native Heap", "PSS", 310),
+            (MetricSection::Summary, "Native Heap", "RSS", 300),
+            (MetricSection::Summary, "Java Heap", "PSS", 0),
+            (MetricSection::Summary, "Graphics", "PSS", 42),
+        ] {
+            sample.metrics.insert(
+                MetricKey {
+                    section,
+                    category: category.into(),
+                    measure: measure.into(),
+                    unit: meminfo::MetricUnit::Kib,
+                },
+                value,
+            );
+        }
+        let values = summary_pss_breakdown(&sample);
+        assert_eq!(values.java_heap_kib, Some(0));
+        assert_eq!(values.native_heap_kib, None);
+        assert_eq!(values.graphics_kib, Some(42));
     }
 }

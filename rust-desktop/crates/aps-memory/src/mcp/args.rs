@@ -2,8 +2,24 @@
 use std::ffi::OsString;
 use std::path::PathBuf;
 
-const USAGE: &str =
-    "usage: aps-mcp --hprof <B> --worker <aps-memory-worker> [--baseline-hprof <A>]";
+const USAGE: &str = "usage: aps-mcp --hprof <B> --worker <aps-memory-worker> [--baseline-hprof <A>]
+       aps-mcp --diagnosis-root <DIR> --run <ID>
+       aps-mcp --diagnosis-root <DIR> --before <ID>... --after <ID>...
+       aps-mcp --shark-report <FILE>";
+
+pub(super) enum Mode {
+    Hprof(Options),
+    Diagnosis {
+        root: PathBuf,
+        run: String,
+    },
+    Comparison {
+        root: PathBuf,
+        before: Vec<String>,
+        after: Vec<String>,
+    },
+    Shark(PathBuf),
+}
 
 pub(super) struct Options {
     pub(super) hprof: PathBuf,
@@ -11,9 +27,12 @@ pub(super) struct Options {
     pub(super) baseline: Option<PathBuf>,
 }
 
-pub(super) fn args() -> Result<Options, String> {
+pub(super) fn args() -> Result<Mode, String> {
     let arguments: Vec<_> = std::env::args_os().skip(1).collect();
-    let options = parse_args(&arguments)?;
+    let mode = parse_mode(&arguments)?;
+    let Mode::Hprof(options) = &mode else {
+        return Ok(mode);
+    };
     if !options.hprof.is_file()
         || !options.worker.is_file()
         || options
@@ -23,7 +42,49 @@ pub(super) fn args() -> Result<Options, String> {
     {
         return Err("MCP inputs must be regular files".into());
     }
-    Ok(options)
+    Ok(mode)
+}
+
+fn parse_mode(arguments: &[OsString]) -> Result<Mode, String> {
+    let (pairs, remainder) = arguments.as_chunks::<2>();
+    if !remainder.is_empty() {
+        return Err(USAGE.into());
+    }
+    if pairs.iter().all(|[flag, _]| {
+        matches!(
+            flag.to_str(),
+            Some("--hprof" | "--worker" | "--baseline-hprof")
+        )
+    }) {
+        return parse_args(arguments).map(Mode::Hprof);
+    }
+    if let [[flag, file]] = pairs
+        && flag == "--shark-report"
+    {
+        return Ok(Mode::Shark(PathBuf::from(file)));
+    }
+    let (mut root, mut run) = (None, None);
+    let (mut before, mut after) = (Vec::new(), Vec::new());
+    let id = |value: &OsString| value.to_str().map(str::to_owned).ok_or(USAGE);
+    for [flag, value] in pairs {
+        match flag.to_str() {
+            Some("--diagnosis-root") if root.is_none() => root = Some(PathBuf::from(value)),
+            Some("--run") if run.is_none() => run = Some(id(value)?),
+            Some("--before") if before.len() < 32 => before.push(id(value)?),
+            Some("--after") if after.len() < 32 => after.push(id(value)?),
+            _ => return Err(USAGE.into()),
+        }
+    }
+    let root = root.ok_or(USAGE)?;
+    match (run, before.is_empty(), after.is_empty()) {
+        (Some(run), true, true) => Ok(Mode::Diagnosis { root, run }),
+        (None, false, false) => Ok(Mode::Comparison {
+            root,
+            before,
+            after,
+        }),
+        _ => Err(USAGE.into()),
+    }
 }
 
 fn parse_args(arguments: &[OsString]) -> Result<Options, String> {
@@ -75,6 +136,45 @@ mod tests {
         .unwrap();
         assert_eq!(pair.hprof, PathBuf::from("B.hprof"));
         assert_eq!(pair.baseline, Some(PathBuf::from("A.hprof")));
+    }
+
+    #[test]
+    fn frozen_modes_are_mutually_exclusive_and_require_both_comparison_sides() {
+        let mode =
+            |values: &[&str]| parse_mode(&values.iter().map(OsString::from).collect::<Vec<_>>());
+        assert!(matches!(
+            mode(&["--before", "a1", "--diagnosis-root", "dir", "--after", "b", "--before", "a2"]),
+            Ok(Mode::Comparison { before, after, .. }) if before == ["a1", "a2"] && after == ["b"]
+        ));
+        assert!(matches!(
+            mode(&["--shark-report", "report.json"]),
+            Ok(Mode::Shark(_))
+        ));
+        for args in [
+            vec!["--diagnosis-root", "dir", "--before", "a"],
+            vec!["--diagnosis-root", "dir", "--run", "r", "--run", "s"],
+            vec![
+                "--diagnosis-root",
+                "dir",
+                "--run",
+                "r",
+                "--before",
+                "a",
+                "--after",
+                "b",
+            ],
+            vec![
+                "--diagnosis-root",
+                "dir",
+                "--run",
+                "r",
+                "--worker",
+                "worker",
+            ],
+            vec!["--shark-report", "report.json", "--hprof", "B.hprof"],
+        ] {
+            assert!(mode(&args).is_err());
+        }
     }
 
     #[test]

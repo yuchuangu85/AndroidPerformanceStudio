@@ -758,9 +758,40 @@ fn bitmap_comparison_markdown(comparison: &BitmapDumpComparison) -> Result<Strin
     let mut output = String::new();
     push_line(&mut output, "# Bitmap dump comparison")?;
     push_line(&mut output, "")?;
+    push_line(
+        &mut output,
+        "Comparison is limited to dump-extension candidates. Absence does not prove release; estimated pixel bytes are not PSS.",
+    )?;
+    let complete =
+        comparison.before.has_complete_coverage() && comparison.after.has_complete_coverage();
+    push_line(&mut output, "")?;
+    push_line(
+        &mut output,
+        &format!(
+            "Complete candidate coverage: before {}, after {}.",
+            comparison.before.has_complete_coverage(),
+            comparison.after.has_complete_coverage(),
+        ),
+    )?;
+    push_line(&mut output, "")?;
     push_line(&mut output, "| Metric | Before | After | Delta |")?;
     push_line(&mut output, "|---|---:|---:|---:|")?;
     for (label, before, after) in [
+        (
+            "Discovered candidates",
+            comparison.before.discovered,
+            comparison.after.discovered,
+        ),
+        (
+            "Recorded candidates",
+            comparison.before.recorded,
+            comparison.after.recorded,
+        ),
+        (
+            "Omitted in export",
+            comparison.before.omitted,
+            comparison.after.omitted,
+        ),
         (
             "Images",
             comparison.before.exported_images,
@@ -796,7 +827,11 @@ fn bitmap_comparison_markdown(comparison: &BitmapDumpComparison) -> Result<Strin
             &mut output,
             &format!(
                 "| {label} | {before} | {after} | {} |",
-                signed_count(after, before)
+                if complete {
+                    signed_count(after, before)
+                } else {
+                    "unavailable".into()
+                }
             ),
         )?;
     }
@@ -806,24 +841,39 @@ fn bitmap_comparison_markdown(comparison: &BitmapDumpComparison) -> Result<Strin
         "| SHA-256 | Dimensions | Before | After | Delta |",
     )?;
     push_line(&mut output, "|---|---:|---:|---:|---:|")?;
-    for change in comparison
-        .added
-        .iter()
-        .chain(&comparison.removed)
-        .chain(&comparison.changed_duplicate_counts)
-    {
-        push_line(
-            &mut output,
-            &format!(
-                "| `{}` | {}×{} | {} | {} | {} |",
-                change.sha256,
-                change.width,
-                change.height,
-                change.before_count,
-                change.after_count,
-                signed_count(change.after_count, change.before_count)
-            ),
-        )?;
+    for (changes, missing_before, missing_after) in [
+        (&comparison.added, false, false),
+        (&comparison.removed, false, false),
+        (&comparison.changed_duplicate_counts, false, false),
+        (&comparison.not_observed_before, true, false),
+        (&comparison.not_observed_after, false, true),
+    ] {
+        for change in changes {
+            push_line(
+                &mut output,
+                &format!(
+                    "| `{}` | {}×{} | {} | {} | {} |",
+                    change.sha256,
+                    change.width,
+                    change.height,
+                    if missing_before {
+                        "Not observed".into()
+                    } else {
+                        change.before_count.to_string()
+                    },
+                    if missing_after {
+                        "Not observed".into()
+                    } else {
+                        change.after_count.to_string()
+                    },
+                    if complete {
+                        signed_count(change.after_count, change.before_count)
+                    } else {
+                        "unavailable".into()
+                    },
+                ),
+            )?;
+        }
     }
     Ok(output)
 }
@@ -924,7 +974,7 @@ impl ImportWorkspace {
                 .memory_advanced
                 .bitmap
                 .as_ref()
-                .is_some_and(|bitmap| bitmap.comparison.is_some()),
+                .is_some_and(|bitmap| bitmap.verified_comparison().is_some()),
             MemoryExportKind::HistogramCsv | MemoryExportKind::SnapshotJson => loaded,
             MemoryExportKind::ClassInstancesCsv => loaded && self.memory_state.instances.is_some(),
             MemoryExportKind::ObjectInvestigationJson => {
@@ -976,7 +1026,7 @@ impl ImportWorkspace {
             .memory_advanced
             .bitmap
             .as_ref()
-            .and_then(|bitmap| bitmap.comparison.clone());
+            .and_then(|bitmap| bitmap.verified_comparison().cloned());
         let cancel = self.cancel.clone();
         let selection = self
             .memory_state
@@ -1436,6 +1486,7 @@ mod tests {
                 ..InstanceField::default()
             }],
             reference_chain: vec![ObjectReference {
+                declaring_class_name: None,
                 field_name: Some("next".into()),
                 root_kind: None,
                 object_id: 8,
@@ -1523,14 +1574,18 @@ mod tests {
     #[test]
     fn bitmap_comparison_markdown_uses_sha_content_and_signed_deltas() {
         use aps_memory::bitmap::{BitmapContentChange, BitmapDumpComparison, BitmapDumpSummary};
-        let comparison = BitmapDumpComparison {
+        let mut comparison = BitmapDumpComparison {
             before: BitmapDumpSummary {
+                discovered: 1,
+                recorded: 1,
                 exported_images: 1,
                 unique_images: 1,
                 estimated_bitmap_bytes: 100,
                 ..Default::default()
             },
             after: BitmapDumpSummary {
+                discovered: 2,
+                recorded: 2,
                 exported_images: 2,
                 unique_images: 2,
                 estimated_bitmap_bytes: 300,
@@ -1544,6 +1599,8 @@ mod tests {
                 after_count: 2,
             }],
             removed: Vec::new(),
+            not_observed_before: Vec::new(),
+            not_observed_after: Vec::new(),
             changed_duplicate_counts: Vec::new(),
         };
         let markdown = bitmap_comparison_markdown(&comparison).unwrap();
@@ -1551,6 +1608,11 @@ mod tests {
         assert!(markdown.contains("| Images | 1 | 2 | +1 |"));
         assert!(markdown.contains("| Estimated bitmap bytes | 100 | 300 | +200 |"));
         assert!(markdown.contains("| `aa` | 1×1 | 0 | 2 | +2 |"));
+        comparison.before.discovered += 1;
+        comparison.not_observed_before = std::mem::take(&mut comparison.added);
+        let partial = bitmap_comparison_markdown(&comparison).unwrap();
+        assert!(partial.contains("| Images | 1 | 2 | unavailable |"));
+        assert!(partial.contains("| `aa` | 1×1 | Not observed | 2 | unavailable |"));
     }
 
     #[test]

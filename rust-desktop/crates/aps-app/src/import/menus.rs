@@ -453,8 +453,8 @@ mod tests {
             .iter()
             .find(|group| group.title() == TextKey::ShellMenuView)
             .expect("Memory publishes View");
-        assert_eq!(view.len(), 9);
-        assert_eq!(view.enabled(), 9);
+        assert_eq!(view.len(), 11);
+        assert_eq!(view.enabled(), 11);
         for (index, expected) in [
             MemoryViewMode::Dashboard,
             MemoryViewMode::Classes,
@@ -465,13 +465,15 @@ mod tests {
             MemoryViewMode::NativeHeap,
             MemoryViewMode::SampledArt,
             MemoryViewMode::LiveCompare,
+            MemoryViewMode::Diagnosis,
+            MemoryViewMode::History,
         ]
         .into_iter()
         .enumerate()
         {
             assert_eq!(memory::menus::memory_view_mode(index as u8), Some(expected));
         }
-        assert_eq!(memory::menus::memory_view_mode(9), None);
+        assert_eq!(memory::menus::memory_view_mode(11), None);
     }
 
     #[::core::prelude::v1::test]

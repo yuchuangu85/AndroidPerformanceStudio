@@ -2,7 +2,7 @@
 
 [返回 MCP 总览](README.md)
 
-本页记录当前已注册的 5 个 Memory 工具，依据为
+本页记录 5 个既有 HPROF 工具和独立的离线诊断／Shark 模式，依据为
 [Server](../../../rust-desktop/crates/aps-memory/src/mcp/main.rs)、
 [worker](../../../rust-desktop/crates/aps-memory/src/worker.rs) 和
 [共享类级比较](../../../rust-desktop/crates/aps-memory/src/comparison.rs)；
@@ -36,7 +36,7 @@ cargo build --locked -p aps-memory --bin aps-memory-worker --bin aps-mcp
 - 所有路径必须指向文件，示例使用绝对路径；Windows 使用对应 `.exe`。
 - 启动时计算 SHA-256，worker 校验来源，禁用缓存的解析路径也复验实际文件句柄。
 - 一个 Server 固定绑定 B 和可选的 A，换任一文件需重新启动，不复用对象 ID。
-- `tools/list` 始终包含全部 5 个工具；缺少 A 只使 diff 调用返回 `-32001`。
+- HPROF 模式的 `tools/list` 仍包含全部 5 个工具；缺少 A 只使 diff 调用返回 `-32001`。
 - 工具参数不能指定其他文件路径，也不能改变 A/B 方向。
 
 以下是在同一会话内初始化、发现并调用原有四个工具的完整示例，数据源均为 B。
@@ -74,6 +74,23 @@ printf '%s\n' \
       --worker ./target/debug/aps-memory-worker \
       --hprof "$AFTER_HPROF"
 ```
+
+## 离线诊断与 Shark 模式
+
+`aps-mcp` 也可在以下三种互斥模式中运行，无需 HPROF worker。由宿主在进程启动时绑定输入；不可与 HPROF 模式参数混用。
+
+- `aps-mcp --diagnosis-root /absolute/memory-diagnoses --run RUN_ID`：列出 `memory_diagnosis_summary` 和 `memory_diagnosis_verify`。启动时校验回执、归档 HPROF 的大小和 SHA-256。工件不匹配会拒绝启动；没有归档堆时计数为 0，而不是宣称已校验堆或安装 APK。
+- `aps-mcp --diagnosis-root /absolute/memory-diagnoses --before A --after B`：只列出 `memory_diagnosis_compare`。每侧可重复指定 1–32 个独立完成的回执，和桌面按同一规则比较「退出冷却 − 基线」。
+- `aps-mcp --shark-report /absolute/report.json`：只列出 `memory_shark_summary`。只返回 [APS Shark v1](../../features/memory-shark-report.md) 报告的来源类型、报告指纹和覆盖摘要，不返回文本、对象 ID 或链。
+
+```sh
+printf '%s\n' \
+  '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' \
+  '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"memory_diagnosis_summary","arguments":{}}}' \
+  | aps-mcp --diagnosis-root "$ROOT" --run "$RUN_ID"
+```
+
+新工具只接受空对象或省略 `arguments`；传入路径、会话 ID、`null` 或其他参数返回 `-32602`。输入每行最多 1 MiB。成功结果在 `structuredContent` 返回与 [CLI](../cli/memory.md) 同一套 JSON/证据 ID；数据在启动时冻结，输入或选择变更后须重启服务。无运行场景、设备、网络、模型或文件写入工具。桌面 AI 直接接收同一投影，不启动这组 MCP 工具，也不改变下文的 HPROF 预取。
 
 ## 公共输出格式
 
@@ -613,7 +630,7 @@ Host 内部错误码包括 `E_MCP_CONTEXT_INVALID`、`E_MCP_SOURCE_INVALID`、
 ```sh
 cargo test --locked --offline -p aps-memory --bin aps-mcp
 cargo test --locked --offline -p aps-memory --test mcp_source_identity
-cargo test --locked --offline -p aps-memory --test mcp_snapshot_diff
+cargo test --locked --offline -p aps-memory --test mcp_snapshot_diff --test mcp_diagnosis
 cargo test --locked --offline -p aps-ai mcp::tests
 cargo test --locked --offline -p aps-app --bin aps-app import::memory::ai
 ```

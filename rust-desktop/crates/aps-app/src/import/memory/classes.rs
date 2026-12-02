@@ -8,6 +8,7 @@
 //! instance area horizontally to host the object inspector. Every number is
 //! presenter output; unavailable metrics stay "—"/"Unavailable".
 use super::ImportWorkspace;
+use super::comparison::DrilldownSnapshot;
 use super::state::{ClassifierRenderRows, MemoryState, MemoryTable};
 use super::widgets::{
     DISCLOSURE_WIDTH, TABLE_FONT, TABLE_HEADER_HEIGHT, TABLE_LINE, TABLE_ROW_HEIGHT, WARNING_WIDTH,
@@ -133,6 +134,9 @@ impl ImportWorkspace {
             .p(px(studio::metrics::WORKSPACE_PADDING))
             .bg(colors.workspace)
             .text_color(colors.text);
+        if let Some(back) = self.render_memory_drilldown_return(colors, cx) {
+            page = page.child(div().flex().items_center().child(back));
+        }
         page = page
             .child(self.memory_class_filter_bar(language, &search, colors, cx))
             // The KPI row is container-measured; give it the Compose card height
@@ -146,6 +150,9 @@ impl ImportWorkspace {
                     .child(self.memory_class_summary(language, colors)),
             )
             .child(self.memory_heap_distribution(language, colors));
+        if let Some(usage) = self.render_java_usage(colors, cx) {
+            page = page.child(usage);
+        }
         page.child(self.memory_class_analysis(colors, cx))
             .into_any_element()
     }
@@ -890,7 +897,7 @@ impl ImportWorkspace {
         colors: &StudioColors,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let title = self.memory_instance_title(colors);
+        let title = self.memory_instance_title(colors, cx);
         let table = self.memory_instance_table(colors, cx);
         // Compose MemoryClassesPane puts the instance title/header in the left
         // pane and the inspector card beside it, so the inspector title aligns
@@ -960,7 +967,7 @@ impl ImportWorkspace {
         .into_any_element()
     }
 
-    fn memory_instance_title(&self, colors: &StudioColors) -> AnyElement {
+    fn memory_instance_title(&self, colors: &StudioColors, cx: &mut Context<Self>) -> AnyElement {
         let language = self.language;
         let selected = self
             .memory_state
@@ -1017,6 +1024,9 @@ impl ImportWorkspace {
                 .whitespace_nowrap(),
             );
         }
+        if let Some(action) = self.render_java_usage_instance(colors, cx) {
+            row = row.child(action);
+        }
         row.into_any_element()
     }
 
@@ -1060,6 +1070,10 @@ impl ImportWorkspace {
         let leak_ids = Rc::new(self.memory_state.leak_object_ids.clone());
         let entity = cx.entity();
         let colors_copy = *colors;
+        let binding = self
+            .memory_snapshot_id
+            .zip(self.memory_state.snapshot.as_deref())
+            .map(|(tab, snapshot)| DrilldownSnapshot::new(tab, snapshot));
         let list = uniform_list("memory-instance-rows", rows.len(), {
             let rows = rows.clone();
             let leak_ids = leak_ids.clone();
@@ -1080,6 +1094,7 @@ impl ImportWorkspace {
                         &entity,
                         &colors_copy,
                         &column_widths,
+                        binding.clone(),
                     ));
                 }
                 items
@@ -1338,6 +1353,7 @@ fn instance_row(
     entity: &Entity<ImportWorkspace>,
     colors: &StudioColors,
     widths: &[f32; 6],
+    binding: Option<DrilldownSnapshot>,
 ) -> AnyElement {
     let background = if selected {
         colors.selected_row
@@ -1411,8 +1427,13 @@ fn instance_row(
             colors,
         ))
         .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-            let _ = entity.update(cx, move |this, cx| {
-                this.memory_select_instance(object_id, cx)
+            let _ = entity.update(cx, |this, cx| {
+                if binding
+                    .as_ref()
+                    .is_some_and(|binding| this.drilldown_instance_is_current(binding, object_id))
+                {
+                    this.memory_open_drilldown_instance(object_id, cx);
+                }
             });
         })
         .into_any_element()

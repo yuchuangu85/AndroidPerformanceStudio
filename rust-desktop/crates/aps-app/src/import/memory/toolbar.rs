@@ -18,7 +18,6 @@ impl ImportWorkspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let language = self.language;
-        let loaded = self.memory_state.snapshot.is_some();
         let group_divider = || {
             div()
                 .w(px(8.))
@@ -66,6 +65,18 @@ impl ImportWorkspace {
                     this.memory_set_view_mode(MemoryViewMode::LiveCompare, cx)
                 })),
             )
+            .child(
+                toolbar_button(
+                    "memory-diagnosis",
+                    language.text(MemoryViewMode::Diagnosis.label()),
+                    true,
+                    self.memory_state.view_mode == MemoryViewMode::Diagnosis,
+                    colors,
+                )
+                .on_click(cx.listener(|this, _, _, cx| {
+                    this.memory_set_view_mode(MemoryViewMode::Diagnosis, cx)
+                })),
+            )
             .child(group_divider());
 
         // HPROF views.
@@ -88,10 +99,18 @@ impl ImportWorkspace {
                 ("memory-aux-view", mode as usize),
                 language.text(mode.label()),
                 enabled,
-                current == mode,
+                current == mode
+                    && (mode != MemoryViewMode::LeakAnalysis || !self.memory_live_agent.selected),
                 colors,
             )
-            .on_click(cx.listener(move |this, _, _, cx| this.memory_set_view_mode(mode, cx)))
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if mode == MemoryViewMode::LeakAnalysis && this.memory_live_agent.selected {
+                    this.stop_memory_live_agent(cx);
+                    this.memory_live_agent.selected = false;
+                    cx.notify();
+                }
+                this.memory_set_view_mode(mode, cx);
+            }))
         };
         // Keep the ART recording action beside its results view, and Agent
         // beside the offline leak analysis view.
@@ -112,17 +131,23 @@ impl ImportWorkspace {
                 })),
             )
             .child(aux_view(MemoryViewMode::SampledArt, true))
-            .child(aux_view(MemoryViewMode::LeakAnalysis, loaded))
+            .child(aux_view(MemoryViewMode::LeakAnalysis, true))
             .child(
                 toolbar_button(
-                    "memory-inject-agent",
-                    language.text(TextKey::MemoryAppInjectLeakCanaryAgent),
-                    false,
-                    false,
+                    "memory-live-agent",
+                    if language.resolved() == aps_ui_foundation::Language::SimplifiedChinese {
+                        "实时 Agent"
+                    } else {
+                        "Live Agent"
+                    },
+                    true,
+                    self.memory_state.view_mode == MemoryViewMode::LeakAnalysis
+                        && self.memory_live_agent.selected,
                     colors,
                 )
-                .tooltip(language.text(TextKey::MemoryPageCaptureUnavailable)),
+                .on_click(cx.listener(|this, _, _, cx| this.select_memory_live_agent(cx))),
             )
+            .child(aux_view(MemoryViewMode::History, true))
             .child(div().flex_1())
             .child(
                 toolbar_button(
@@ -487,6 +512,7 @@ mod tests {
         for item in [
             "\"memory-dump-heap\"",
             "\"memory-live-compare\"",
+            "\"memory-diagnosis\"",
             ".child(group_divider())",
             "MemoryViewMode::PRIMARY",
             ".child(group_divider())",
@@ -495,7 +521,8 @@ mod tests {
             "\"memory-record-art-samples\"",
             "aux_view(MemoryViewMode::SampledArt",
             "aux_view(MemoryViewMode::LeakAnalysis",
-            "\"memory-inject-agent\"",
+            "\"memory-live-agent\"",
+            "aux_view(MemoryViewMode::History",
             "\"memory-mapping\"",
             "\"memory-run-ai-analysis\"",
         ] {

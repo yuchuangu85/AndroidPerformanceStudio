@@ -30,19 +30,21 @@ pub(super) fn default_comparison_pair(
     Some((newest_inactive, active))
 }
 
-/// Memory view modes in menu order. The shared import menu command carries the
-/// index so the command enum does not have to expose this module's type.
+/// Memory view modes in menu order. Keep old indices stable.
+fn memory_menu_modes() -> impl Iterator<Item = MemoryViewMode> {
+    MemoryViewMode::PRIMARY.into_iter().chain([
+        MemoryViewMode::LeakAnalysis,
+        MemoryViewMode::BitmapDump,
+        MemoryViewMode::NativeHeap,
+        MemoryViewMode::SampledArt,
+        MemoryViewMode::LiveCompare,
+        MemoryViewMode::Diagnosis,
+        MemoryViewMode::History,
+    ])
+}
+
 pub(crate) fn memory_view_mode(index: u8) -> Option<MemoryViewMode> {
-    MemoryViewMode::PRIMARY
-        .into_iter()
-        .chain([
-            MemoryViewMode::LeakAnalysis,
-            MemoryViewMode::BitmapDump,
-            MemoryViewMode::NativeHeap,
-            MemoryViewMode::SampledArt,
-            MemoryViewMode::LiveCompare,
-        ])
-        .nth(index as usize)
+    memory_menu_modes().nth(index as usize)
 }
 
 impl ImportWorkspace {
@@ -181,17 +183,7 @@ impl ImportWorkspace {
             }
         }
         let mut view = MenuGroup::new(TextKey::ShellMenuView);
-        for (index, mode) in MemoryViewMode::PRIMARY
-            .into_iter()
-            .chain([
-                MemoryViewMode::LeakAnalysis,
-                MemoryViewMode::BitmapDump,
-                MemoryViewMode::NativeHeap,
-                MemoryViewMode::SampledArt,
-                MemoryViewMode::LiveCompare,
-            ])
-            .enumerate()
-        {
+        for (index, mode) in memory_menu_modes().enumerate() {
             view = view.check(
                 mode.label(),
                 current == mode,
