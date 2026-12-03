@@ -79,13 +79,18 @@ impl ImportWorkspace {
             .px(px(8.))
             .py(px(4.))
             .bg(colors.toolbar);
-        if task == MemoryTask::HeapInvestigation && current != MemoryViewMode::LeakAnalysis {
+        if task == MemoryTask::HeapInvestigation {
             evidence = evidence.child(
-                div()
-                    .text_size(px(typography::SUPPORTING))
-                    .text_color(colors.secondary_text)
-                    .mr(px(8.))
-                    .child(language.text(TextKey::MemoryEvidenceJavaHeap)),
+                toolbar_button(
+                    "memory-dump-heap",
+                    language.text(TextKey::MemoryPageDumpHeap),
+                    self.memory_capture_block_reason().is_none(),
+                    false,
+                    colors,
+                )
+                .border_color(colors.border)
+                .tooltip(self.memory_capture_tooltip())
+                .on_click(cx.listener(|this, _, _, cx| this.capture_memory_heap(cx))),
             );
         }
         if task.views().len() > 1 {
@@ -111,17 +116,7 @@ impl ImportWorkspace {
             }
         }
         if task == MemoryTask::HeapInvestigation {
-            let actions = div().flex().items_center().gap_1().ml(px(8.)).children([
-                toolbar_button(
-                    "memory-dump-heap",
-                    language.text(TextKey::MemoryPageDumpHeap),
-                    self.memory_capture_block_reason().is_none(),
-                    false,
-                    colors,
-                )
-                .border_color(colors.border)
-                .tooltip(self.memory_capture_tooltip())
-                .on_click(cx.listener(|this, _, _, cx| this.capture_memory_heap(cx))),
+            evidence = evidence.child(
                 toolbar_button(
                     "memory-mapping",
                     language.text(TextKey::MemoryPageMemoryMapping),
@@ -129,10 +124,10 @@ impl ImportWorkspace {
                     false,
                     colors,
                 )
+                .ml(px(8.))
                 .border_color(colors.border)
                 .on_click(cx.listener(|this, _, _, cx| this.memory_pick_mapping(cx))),
-            ]);
-            evidence = evidence.child(actions);
+            );
         }
         if matches!(
             task,
@@ -487,6 +482,16 @@ mod tests {
         assert!(evidence.contains("MemoryTask::HeapInvestigation"));
         assert!(evidence.contains("this.capture_memory_heap(cx)"));
         assert!(evidence.contains("this.memory_pick_mapping(cx)"));
+        assert!(!evidence.contains("MemoryEvidenceJavaHeap"));
+        assert_eq!(evidence.matches("\"memory-dump-heap\"").count(), 1);
+        assert!(
+            evidence.find("\"memory-dump-heap\"").unwrap()
+                < evidence.find("for &mode in task.views()").unwrap()
+        );
+        assert!(
+            evidence.find("for &mode in task.views()").unwrap()
+                < evidence.find("\"memory-mapping\"").unwrap()
+        );
         assert!(navigation.contains("\"memory-run-ai-analysis\""));
         assert!(navigation.contains("self.memory_ai_available()"));
         let (tasks, pinned_actions) = navigation.split_once("let row = div()").unwrap();

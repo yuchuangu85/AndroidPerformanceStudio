@@ -1340,8 +1340,9 @@ client (GPUI's default is a null client), so any provider request failed with
   Production Investigation. These are investigation tasks, not mutually
   exclusive memory domains; image resources may span Java, Native and graphics.
 - Heap Investigation contains Overview, Classes, Dominators, Heap Snapshot
-  Comparison and Leak Analysis. A Java heap evidence label applies to HPROF
-  views, not external Shark or live Agent reports. Leak Analysis owns its
+  Comparison and Leak Analysis. Put heap capture first in the evidence row,
+  followed by the view tabs and mapping; omit the redundant Java heap snapshot
+  label. Leak Analysis owns its
   existing APS HPROF / offline Shark / Live Agent source selector; Agent is not
   duplicated in primary navigation.
 - Allocation Profiling contains Native allocation samples and ART allocation
