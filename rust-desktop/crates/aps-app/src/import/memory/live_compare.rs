@@ -1,5 +1,7 @@
 //! One bounded, independent ADB sampling loop per selected Android device.
+mod analysis;
 mod axis;
+mod favorites;
 pub(super) mod meminfo;
 mod report;
 mod view;
@@ -13,7 +15,7 @@ use aps_ui_foundation::TextKey;
 use gpui_kit::*;
 use meminfo::{MeminfoSample, MetricKey, MetricSection, parse_meminfo};
 use std::{
-    collections::{BTreeMap, VecDeque},
+    collections::{BTreeMap, BTreeSet, VecDeque},
     path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
@@ -33,6 +35,10 @@ pub(in crate::import) struct LiveCompareUi {
     session: Option<Session>,
     next_session: u64,
     section: MetricSection,
+    favorites: BTreeSet<MetricKey>,
+    favorites_only: bool,
+    favorites_error: Option<String>,
+    favorites_loaded: bool,
 }
 
 impl Default for LiveCompareUi {
@@ -46,6 +52,10 @@ impl Default for LiveCompareUi {
             session: None,
             next_session: 0,
             section: MetricSection::Summary,
+            favorites: BTreeSet::new(),
+            favorites_only: false,
+            favorites_error: None,
+            favorites_loaded: false,
         }
     }
 }
@@ -85,6 +95,7 @@ struct Session {
     stopped_at: Option<Duration>,
     cancel: CancellationToken,
     series: Vec<Series>,
+    analysis: analysis::AnalysisState,
 }
 
 impl Session {
@@ -94,6 +105,26 @@ impl Session {
 
     fn latest_elapsed(&self) -> Duration {
         self.stopped_at.unwrap_or_else(|| self.started.elapsed())
+    }
+
+    fn display_range(&self, elapsed: Duration) -> analysis::TimeRange {
+        self.analysis
+            .selection
+            .unwrap_or_else(|| analysis::window(elapsed))
+    }
+
+    fn set_baseline(&mut self) {
+        for series in &mut self.series {
+            series.baseline = (!series.ended && series.error.is_none())
+                .then(|| {
+                    series
+                        .samples
+                        .back()
+                        .filter(|sample| sample.metrics.is_some())
+                        .cloned()
+                })
+                .flatten();
+        }
     }
 
     fn record(&mut self, id: u64, index: usize, observation: Observation) -> bool {
@@ -125,6 +156,7 @@ struct Series {
     target: Target,
     identity: Option<DiagnosisProcess>,
     ended: bool,
+    baseline: Option<TimedSample>,
     samples: VecDeque<TimedSample>,
     latest_raw: Option<String>,
     error: Option<String>,
@@ -137,6 +169,9 @@ struct TimedSample {
     started: Duration,
     elapsed: Duration,
     metrics: Option<BTreeMap<MetricKey, u64>>,
+    /// Original top-level PSS rows only; nested detail tables are not another
+    /// accounting partition and must not be added to their parent rows.
+    accounting: BTreeSet<MetricKey>,
     error: Option<String>,
 }
 
@@ -168,6 +203,7 @@ impl Series {
             target,
             identity: None,
             ended: false,
+            baseline: None,
             samples: VecDeque::new(),
             latest_raw: None,
             error: None,
@@ -212,22 +248,23 @@ impl Series {
         }
         self.ended = outcome.is_err();
         let outcome = outcome.unwrap_or_else(Err);
-        let metrics = match outcome {
+        let (metrics, accounting) = match outcome {
             Ok(sample) => {
                 self.latest_raw = Some(sample.raw);
                 self.error = None;
-                Some(sample.metrics)
+                (Some(sample.metrics), sample.accounting)
             }
             Err(error) => {
                 self.latest_raw = None;
                 self.error = Some(error);
-                None
+                (None, BTreeSet::new())
             }
         };
         self.samples.push_back(TimedSample {
             started,
             elapsed,
             metrics,
+            accounting,
             error: self.error.clone(),
         });
         let cutoff = elapsed.saturating_sub(HISTORY_WINDOW);
@@ -250,6 +287,10 @@ impl LiveCompareUi {
 
     fn targets_editable(&self) -> bool {
         !self.running() && self.executable.is_some()
+    }
+
+    fn can_start(&self) -> bool {
+        self.targets_editable() && !self.selected_targets().is_empty()
     }
 
     fn selected_targets(&self) -> Vec<Target> {
@@ -292,10 +333,65 @@ impl LiveCompareUi {
 }
 
 impl ImportWorkspace {
+    fn memory_compare_set_baseline(&mut self, cx: &mut Context<Self>) {
+        if let Some(session) = &mut self.memory_compare.session {
+            session.set_baseline();
+            cx.notify();
+        }
+    }
+
+    fn memory_compare_set_mode(&mut self, mode: analysis::DisplayMode, cx: &mut Context<Self>) {
+        if let Some(session) = &mut self.memory_compare.session {
+            session.analysis.mode = mode;
+            cx.notify();
+        }
+    }
+
+    fn memory_compare_set_cursor(&mut self, cursor: Option<Duration>, cx: &mut Context<Self>) {
+        if let Some(session) = &mut self.memory_compare.session {
+            session.analysis.cursor = cursor;
+            cx.notify();
+        }
+    }
+
+    fn memory_compare_set_range(
+        &mut self,
+        range: Option<analysis::TimeRange>,
+        cx: &mut Context<Self>,
+    ) {
+        if let Some(session) = &mut self.memory_compare.session {
+            session.analysis.selection = range;
+            cx.notify();
+        }
+    }
+
+    fn memory_compare_toggle_favorite(&mut self, key: MetricKey, cx: &mut Context<Self>) {
+        let mut favorites = self.memory_compare.favorites.clone();
+        if !favorites.remove(&key) {
+            favorites.insert(key);
+        }
+        // A corrupt or unwritable preference must not look successfully saved.
+        match favorites_path().and_then(|path| favorites::save(&path, &favorites)) {
+            Ok(()) => {
+                self.memory_compare.favorites = favorites;
+                self.memory_compare.favorites_error = None;
+            }
+            Err(error) => self.memory_compare.favorites_error = Some(error),
+        }
+        cx.notify();
+    }
+
     pub(super) fn memory_live_comparison_running(&self) -> bool {
         self.memory_compare.running()
     }
     pub(super) fn memory_compare_enter(&mut self, cx: &mut Context<Self>) {
+        if !self.memory_compare.favorites_loaded {
+            self.memory_compare.favorites_loaded = true;
+            match favorites_path().and_then(|path| favorites::load(&path)) {
+                Ok(favorites) => self.memory_compare.favorites = favorites,
+                Err(error) => self.memory_compare.favorites_error = Some(error),
+            }
+        }
         // Discovery is explicit: entering the view refreshes once and the Refresh
         // button re-runs it. A background poll cannot detect attach/detach through
         // this ADB layer without re-running `cmd package list packages` and `ps`
@@ -387,16 +483,13 @@ impl ImportWorkspace {
             return;
         }
         let state = &mut self.memory_compare;
-        if !state.targets_editable() {
+        if !state.can_start() {
             return;
         }
         let Some(executable) = state.executable.clone() else {
             return;
         };
         let targets = state.selected_targets();
-        if targets.len() < 2 {
-            return;
-        }
 
         let id = state.next_session;
         state.next_session = id.wrapping_add(1);
@@ -408,6 +501,7 @@ impl ImportWorkspace {
             stopped_at: None,
             cancel: cancel.clone(),
             series: targets.iter().cloned().map(Series::new).collect(),
+            analysis: analysis::AnalysisState::default(),
         });
         state.section = MetricSection::Summary;
         let executable = Arc::new(executable);
@@ -718,6 +812,13 @@ fn summary_pss_breakdown(sample: &MeminfoSample) -> aps_memory::diagnosis::usage
     }
 }
 
+fn favorites_path() -> Result<PathBuf, String> {
+    crate::settings_path()?
+        .parent()
+        .map(|root| root.join("memory-live-favorites.json"))
+        .ok_or_else(|| "Missing application preference directory".into())
+}
+
 fn observe_target(
     executable: &Path,
     target: &Target,
@@ -893,6 +994,29 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
+    fn one_device_is_sufficient_but_an_empty_or_active_target_set_cannot_start() {
+        let mut ui = LiveCompareUi::default();
+        ui.executable = Some("adb".into());
+        assert!(!ui.can_start());
+        ui.devices = vec![row("single", 42, "com.example.app")];
+        assert!(ui.can_start());
+        assert_eq!(ui.selected_targets().len(), 1);
+        ui.session = Some(Session {
+            id: 1,
+            started: Instant::now(),
+            stopped_at: None,
+            cancel: CancellationToken::new(),
+            series: ui.selected_targets().into_iter().map(Series::new).collect(),
+            analysis: analysis::AnalysisState::default(),
+        });
+        assert!(!ui.can_start());
+        ui.session.as_mut().unwrap().stop();
+        assert!(ui.can_start());
+        ui.devices[0].selected = None;
+        assert!(!ui.can_start());
+    }
+
+    #[::core::prelude::v1::test]
     fn same_or_different_apps_are_routed_to_their_own_serial_and_pid() {
         let mut ui = LiveCompareUi::default();
         ui.devices = vec![
@@ -970,6 +1094,7 @@ mod tests {
         let mut second = Series::new(target("second", 42));
         let sample = || {
             Ok(MeminfoSample {
+                accounting: BTreeSet::new(),
                 raw: "dumpsys".into(),
                 metrics: BTreeMap::new(),
             })
@@ -998,6 +1123,7 @@ mod tests {
             stopped_at: None,
             cancel: CancellationToken::new(),
             series: vec![Series::new(target("first", 42))],
+            analysis: analysis::AnalysisState::default(),
         };
         let attempt =
             |message: &str| observation(&target("first", 42), Duration::ZERO, Err(message.into()));
@@ -1049,6 +1175,7 @@ mod tests {
                 &mut series,
                 Duration::from_secs(seconds),
                 Ok(MeminfoSample {
+                    accounting: BTreeSet::new(),
                     metrics: BTreeMap::from([(key.clone(), value)]),
                     raw: String::new(),
                 }),
@@ -1061,6 +1188,7 @@ mod tests {
             &mut series,
             Duration::from_secs(5),
             Ok(MeminfoSample {
+                accounting: BTreeSet::new(),
                 metrics: BTreeMap::new(),
                 raw: String::new(),
             }),
@@ -1088,6 +1216,7 @@ mod tests {
         let original = target("first", 42);
         let successful = || {
             Ok(MeminfoSample {
+                accounting: BTreeSet::new(),
                 raw: "verified".into(),
                 metrics: BTreeMap::new(),
             })
@@ -1128,6 +1257,7 @@ mod tests {
                     &mut series,
                     Duration::ZERO,
                     Ok(MeminfoSample {
+                        accounting: BTreeSet::new(),
                         raw: "old".into(),
                         metrics: BTreeMap::new(),
                     }),
@@ -1137,6 +1267,7 @@ mod tests {
                 &target,
                 Duration::from_secs(1),
                 Ok(MeminfoSample {
+                    accounting: BTreeSet::new(),
                     raw: "unverified".into(),
                     metrics: BTreeMap::new(),
                 }),
@@ -1169,6 +1300,7 @@ mod tests {
                 Series::new(target("first", 42)),
                 Series::new(target("second", 42)),
             ],
+            analysis: analysis::AnalysisState::default(),
         };
         let terminal = |target: &Target| Observation {
             identity: Some(identity(target)),
@@ -1196,6 +1328,7 @@ mod tests {
                 Series::new(target("first", 42)),
                 Series::new(target("second", 42)),
             ],
+            analysis: analysis::AnalysisState::default(),
         };
         for (index, start_ms, end_ms) in [(0, 1_000, 9_000), (1, 1_500, 2_000)] {
             let mut attempt = observation(
@@ -1224,6 +1357,7 @@ mod diagnosis_categories_tests {
     #[::core::prelude::v1::test]
     fn categories_only_use_app_summary_pss_and_keep_absence_distinct_from_zero() {
         let mut sample = MeminfoSample {
+            accounting: BTreeSet::new(),
             raw: String::new(),
             metrics: BTreeMap::new(),
         };

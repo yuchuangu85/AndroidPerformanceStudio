@@ -1,10 +1,13 @@
 //! Parser for the per-process, human-readable `dumpsys meminfo -a` report.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 #[derive(Debug)]
 pub(in crate::import::memory) struct MeminfoSample {
     pub metrics: BTreeMap<MetricKey, u64>,
+    /// PSS rows belonging to each independent top-level accounting view.
+    /// Nested Dalvik detail rows remain metrics, but are not extra allocations.
+    pub accounting: BTreeSet<MetricKey>,
     pub raw: String,
 }
 
@@ -53,7 +56,9 @@ pub(in crate::import::memory) fn parse_meminfo(
     }
 
     let mut metrics = Metrics::new();
+    let mut accounting = BTreeSet::new();
     let mut section = Some(Detail);
+    let mut detail_source = None;
     let mut detail_top = None;
     let mut detail_columns = Columns::new();
     let mut summary_columns = Columns::new();
@@ -68,7 +73,10 @@ pub(in crate::import::memory) fn parse_meminfo(
             "Objects" => section = Some(Objects),
             "SQL" => section = Some(Sql),
             "Memory Budget" => section = Some(Budget),
-            "Dalvik Details" => section = Some(Detail),
+            heading if heading.ends_with(" Details") => {
+                section = Some(Detail);
+                detail_source = Some(heading);
+            }
             "DATABASES" | "Asset Allocations" | "Unreachable memory" | "Native Allocations" => {
                 section = None;
             }
@@ -79,7 +87,14 @@ pub(in crate::import::memory) fn parse_meminfo(
                     } else if let Some(top) = detail_top.take() {
                         detail_columns = detail_header(top, line);
                     } else {
-                        table_row(&mut metrics, Detail, &detail_columns, line);
+                        table_row(
+                            &mut metrics,
+                            &mut accounting,
+                            detail_source,
+                            Detail,
+                            &detail_columns,
+                            line,
+                        );
                     }
                 }
                 Some(Summary) => {
@@ -103,7 +118,14 @@ pub(in crate::import::memory) fn parse_meminfo(
                             insert(&mut metrics, Summary, "Total", measure, Kib, value);
                         }
                     } else {
-                        table_row(&mut metrics, Summary, &summary_columns, line);
+                        table_row(
+                            &mut metrics,
+                            &mut accounting,
+                            None,
+                            Summary,
+                            &summary_columns,
+                            line,
+                        );
                     }
                 }
                 Some(Objects) => {
@@ -151,6 +173,7 @@ pub(in crate::import::memory) fn parse_meminfo(
     }
     Ok(MeminfoSample {
         metrics,
+        accounting,
         raw: stdout.to_owned(),
     })
 }
@@ -218,7 +241,14 @@ fn detail_header(top: &str, bottom: &str) -> Columns {
         .collect()
 }
 
-fn table_row(metrics: &mut Metrics, section: MetricSection, columns: &Columns, line: &str) {
+fn table_row(
+    metrics: &mut Metrics,
+    accounting: &mut BTreeSet<MetricKey>,
+    source: Option<&str>,
+    section: MetricSection,
+    columns: &Columns,
+    line: &str,
+) {
     if columns.is_empty() {
         return;
     }
@@ -276,7 +306,21 @@ fn table_row(metrics: &mut Metrics, section: MetricSection, columns: &Columns, l
             } else {
                 label
             };
+            // Nested rows can have the same label and measure as a top-level
+            // subtotal, or as a row in another subtable. Preserve the actual
+            // heading in their key so timelines/baselines cannot mix sources.
+            let scoped_category = source.map(|source| format!("{source} / {category}"));
+            let category = scoped_category.as_deref().unwrap_or(category);
             insert(metrics, section, category, measure, Kib, value);
+            if source.is_none() && measure == "PSS" && category != "Total" {
+                let key = MetricKey {
+                    section,
+                    category: category.to_owned(),
+                    measure: measure.to_owned(),
+                    unit: Kib,
+                };
+                accounting.insert(key);
+            }
         }
     }
 }
@@ -348,6 +392,119 @@ mod tests {
     }
 
     #[test]
+    fn accounting_keeps_only_actual_top_level_pss_in_each_independent_view() {
+        let sample = parse_meminfo(
+            "** MEMINFO in pid 42 [com.example] **\n\
+             Pss Rss\n\
+             Total Total\n\
+             Native Heap 100 200\n\
+             Vendor pool 20 40\n\
+             TOTAL 120 240\n\
+             Dalvik Details\n\
+             .Heap 50 60\n\
+             .Vendor detail 5 6\n\
+             App Summary\n\
+             Pss(KB) Rss(KB)\n\
+             Java Heap: 0 100\n\
+             Native Heap: N/A 200\n\
+             Vendor pool: 7 9\n\
+             Unknown: 33\n\
+             TOTAL PSS: 120 TOTAL RSS: 240\n",
+            42,
+            "com.example",
+        )
+        .unwrap();
+        let accounting: Vec<_> = sample
+            .accounting
+            .iter()
+            .map(|key| (key.section, key.category.as_str(), key.measure.as_str()))
+            .collect();
+        assert_eq!(
+            accounting,
+            [
+                (Summary, "Java Heap", "PSS"),
+                (Summary, "Vendor pool", "PSS"),
+                (Detail, "Native Heap", "PSS"),
+                (Detail, "Vendor pool", "PSS"),
+            ]
+        );
+        assert_eq!(
+            get(&sample, Detail, "Dalvik Details / .Heap", "PSS", Kib),
+            Some(50)
+        );
+        assert_eq!(
+            get(
+                &sample,
+                Detail,
+                "Dalvik Details / .Vendor detail",
+                "PSS",
+                Kib
+            ),
+            Some(5)
+        );
+        assert_eq!(get(&sample, Summary, "Native Heap", "RSS", Kib), Some(200));
+        assert!(
+            sample
+                .accounting
+                .iter()
+                .all(|key| sample.metrics.contains_key(key))
+        );
+    }
+
+    #[test]
+    fn reused_child_table_labels_cannot_masquerade_as_top_level_subtotals() {
+        let sample = parse_meminfo(
+            "** MEMINFO in pid 42 [com.example] **\n\
+             Pss Rss\nTotal Total\nVendor 100 200\nTOTAL 100 200\n\
+             Vendor Details\nVendor 10 20\n",
+            42,
+            "com.example",
+        )
+        .unwrap();
+        assert_eq!(get(&sample, Detail, "Vendor", "PSS", Kib), Some(100));
+        assert_eq!(
+            get(&sample, Detail, "Vendor Details / Vendor", "PSS", Kib),
+            Some(10)
+        );
+        assert_eq!(sample.accounting.len(), 1);
+        assert_eq!(sample.accounting.first().unwrap().category, "Vendor");
+    }
+
+    #[test]
+    fn top_level_and_distinct_child_sources_keep_separate_keys_across_observations() {
+        let first = "** MEMINFO in pid 42 [com.example] **\n\
+                     Pss Rss\nTotal Total\nVendor 100 200\nTOTAL 100 200\n\
+                     Dalvik Details\nVendor 10 20\nOther Details\nVendor 30 40\n";
+        let second = "** MEMINFO in pid 42 [com.example] **\n\
+                      Pss Rss\nTotal Total\nTOTAL 100 200\n\
+                      Dalvik Details\nVendor 50 60\nOther Details\nVendor 70 80\n";
+        let before = parse_meminfo(first, 42, "com.example").unwrap();
+        let after = parse_meminfo(second, 42, "com.example").unwrap();
+        assert_eq!(before.raw, first);
+        assert_eq!(after.raw, second);
+        assert_eq!(get(&before, Detail, "Vendor", "PSS", Kib), Some(100));
+        assert_eq!(get(&after, Detail, "Vendor", "PSS", Kib), None);
+        assert_eq!(
+            get(&before, Detail, "Dalvik Details / Vendor", "PSS", Kib),
+            Some(10)
+        );
+        assert_eq!(
+            get(&after, Detail, "Dalvik Details / Vendor", "PSS", Kib),
+            Some(50)
+        );
+        assert_eq!(
+            get(&before, Detail, "Other Details / Vendor", "PSS", Kib),
+            Some(30)
+        );
+        assert_eq!(
+            get(&after, Detail, "Other Details / Vendor", "PSS", Kib),
+            Some(70)
+        );
+        assert_eq!(before.accounting.len(), 1);
+        assert!(after.accounting.is_empty());
+    }
+
+    #[test]
     fn parses_modern_report_without_losing_raw_or_missing_cells() {
         // AOSP right-aligns these fields independently. Keep the empty PSS
         // slot for Unknown and the empty RSS slot on the synthetic OEM row.
@@ -414,8 +571,8 @@ mod tests {
             (Detail, "Dalvik Heap", "Heap Alloc", Kib, 16),
             (Detail, ".apk mmap", "PSS", Kib, 0),
             (Detail, ".custom mmap", "Private Clean", Kib, 7),
-            (Detail, ".Heap", "Swap PSS", Kib, 5),
-            (Detail, ".Boot vdex mmap", "RSS", Kib, 11),
+            (Detail, "Dalvik Details / .Heap", "Swap PSS", Kib, 5),
+            (Detail, "Dalvik Details / .Boot vdex mmap", "RSS", Kib, 11),
             (Detail, "Total", "PSS", Kib, 21),
             (Summary, "Java Heap", "PSS", Kib, 17),
             (Summary, "Java Heap", "RSS", Kib, 120),

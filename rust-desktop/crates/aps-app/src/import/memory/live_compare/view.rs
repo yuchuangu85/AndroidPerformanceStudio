@@ -1,6 +1,9 @@
 //! Presentation for the session-owned, per-device live memory comparison.
 
-use super::axis::AxisScale;
+use super::analysis::{self, DisplayMode, PairIssue, TimeRange};
+use super::axis::SignedAxisScale;
+#[path = "interaction.rs"]
+mod interaction;
 use super::meminfo::MetricUnit;
 use super::{
     DeviceRow, HISTORY_WINDOW, ImportWorkspace, MetricKey, MetricSection, Series, Session,
@@ -18,6 +21,7 @@ use gpui_kit::{
     prelude::*,
     *,
 };
+use interaction::{cursor_step, interval_at_cursor, pointer_time, selected_interval};
 use std::{collections::BTreeSet, time::Duration};
 
 const SECTIONS: [(MetricSection, TextKey); 5] = [
@@ -122,7 +126,7 @@ impl ImportWorkspace {
                 studio::text_button(
                     "memory-compare-start",
                     language.text(TextKey::MemoryCompareStart),
-                    can_select && selected_count >= 2 && !self.diagnosis_is_active(),
+                    state.can_start() && !self.diagnosis_is_active(),
                     true,
                     colors,
                 )
@@ -312,20 +316,44 @@ impl ImportWorkspace {
         let section_keys: Vec<_> = keys
             .into_iter()
             .filter(|key| key.section == section)
+            .filter(|key| !state.favorites_only || state.favorites.contains(*key))
             .collect();
+        if let Some(error) = &state.favorites_error {
+            content = content.child(error_text(error.clone(), colors));
+        }
         if let Some(session) = &state.session {
+            content = content.child(analysis_controls(
+                session,
+                state.favorites_only,
+                language,
+                colors,
+                cx,
+            ));
+            if matches!(section, MetricSection::Summary | MetricSection::Detail) {
+                content =
+                    content.child(accounting_panel(&session.series, section, language, colors));
+            }
             if section_keys.is_empty() {
                 content = content.child(studio::card(colors).flex_shrink_0().child(
-                    studio::supporting(language.text(TextKey::MemoryCompareNoMetrics), colors),
+                    studio::supporting(
+                        language.text(if state.favorites_only {
+                            TextKey::MemoryCompareNoFavorites
+                        } else {
+                            TextKey::MemoryCompareNoMetrics
+                        }),
+                        colors,
+                    ),
                 ));
             }
             if section == MetricSection::Objects {
                 if !section_keys.is_empty() {
                     content = content.child(objects_table(
                         &section_keys,
-                        &session.series,
+                        session,
+                        &state.favorites,
                         language,
                         colors,
+                        cx,
                     ));
                 }
             } else {
@@ -337,9 +365,21 @@ impl ImportWorkspace {
                         .gap(px(metrics::CARD_GAP));
                     for key in row_keys {
                         row = row.child(
-                            metric_card(key, &session.series, start, elapsed, language, colors)
-                                .flex_1()
-                                .min_w_0(),
+                            metric_card(
+                                key,
+                                session,
+                                &state.favorites,
+                                TimeRange {
+                                    start,
+                                    end: elapsed,
+                                },
+                                language,
+                                colors,
+                                window,
+                                cx,
+                            )
+                            .flex_1()
+                            .min_w_0(),
                         );
                     }
                     for _ in row_keys.len()..CHARTS_PER_ROW {
@@ -747,15 +787,513 @@ fn overall_values(series: &[Series], language: Language, colors: &StudioColors) 
         }))
 }
 
-fn objects_table(
-    keys: &[&MetricKey],
-    series: &[Series],
+fn analysis_controls(
+    session: &Session,
+    favorites_only: bool,
     language: Language,
     colors: &StudioColors,
+    cx: &mut Context<ImportWorkspace>,
+) -> Div {
+    let id = session.id;
+    let range = session.display_range(session.latest_elapsed());
+    let window = analysis::window(session.latest_elapsed());
+    let mut actions = div().flex().flex_wrap().gap(px(metrics::PANEL_GAP));
+    actions = actions.child(
+        studio::compact_text_button(
+            "memory-compare-baseline",
+            language.text(TextKey::MemoryCompareSetBaseline),
+            session.series.iter().any(|series| {
+                !series.ended
+                    && series
+                        .samples
+                        .back()
+                        .is_some_and(|point| point.metrics.is_some())
+            }),
+            false,
+            colors,
+        )
+        .on_click(cx.listener(move |this, _, _, cx| {
+            if current_session(this, id) {
+                this.memory_compare_set_baseline(cx);
+            }
+        })),
+    );
+    for (index, mode, label) in [
+        (0, DisplayMode::Absolute, TextKey::MemoryCompareAbsolute),
+        (1, DisplayMode::Delta, TextKey::MemoryCompareDeltaMode),
+    ] {
+        actions = actions.child(
+            studio::compact_text_button(
+                ("memory-compare-display", index as usize),
+                language.text(label),
+                true,
+                session.analysis.mode == mode,
+                colors,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if current_session(this, id) {
+                    this.memory_compare_set_mode(mode, cx);
+                }
+            })),
+        );
+    }
+    actions = actions.child(
+        studio::compact_text_button(
+            "memory-compare-favorites-only",
+            language.text(if favorites_only {
+                TextKey::MemoryCompareAllMetrics
+            } else {
+                TextKey::MemoryCompareFavoritesOnly
+            }),
+            true,
+            favorites_only,
+            colors,
+        )
+        .on_click(cx.listener(move |this, _, _, cx| {
+            if current_session(this, id) {
+                this.memory_compare.favorites_only = !this.memory_compare.favorites_only;
+                cx.notify();
+            }
+        })),
+    );
+    for (index, forward, label) in [
+        (0, false, TextKey::MemoryComparePreviousPoint),
+        (1, true, TextKey::MemoryCompareNextPoint),
+    ] {
+        let target = cursor_step(
+            session
+                .series
+                .iter()
+                .flat_map(|series| series.samples.iter().map(|point| point.elapsed)),
+            session.analysis.cursor,
+            forward,
+            window,
+        );
+        actions = actions.child(
+            studio::compact_text_button(
+                ("memory-compare-step-cursor", index as usize),
+                language.text(label),
+                target.is_some(),
+                false,
+                colors,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if current_session(this, id) {
+                    this.memory_compare_set_cursor(target, cx);
+                }
+            })),
+        );
+    }
+    for (index, start, label) in [
+        (0, true, TextKey::MemoryCompareRangeStart),
+        (1, false, TextKey::MemoryCompareRangeEnd),
+    ] {
+        let target = session
+            .analysis
+            .cursor
+            .map(|cursor| interval_at_cursor(range, cursor, start));
+        actions = actions.child(
+            studio::compact_text_button(
+                ("memory-compare-interval-endpoint", index as usize),
+                language.text(label),
+                target.is_some(),
+                false,
+                colors,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if current_session(this, id) {
+                    this.memory_compare_set_range(target, cx);
+                }
+            })),
+        );
+    }
+    actions = actions
+        .child(
+            studio::compact_text_button(
+                "memory-compare-clear-range",
+                language.text(TextKey::MemoryCompareClearRange),
+                session.analysis.selection.is_some(),
+                false,
+                colors,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if current_session(this, id) {
+                    this.memory_compare_set_range(None, cx);
+                }
+            })),
+        )
+        .child(
+            studio::compact_text_button(
+                "memory-compare-clear-cursor",
+                language.text(TextKey::MemoryCompareClearCursor),
+                session.analysis.cursor.is_some(),
+                false,
+                colors,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if current_session(this, id) {
+                    this.memory_compare_set_cursor(None, cx);
+                }
+            })),
+        );
+    let mut panel = studio::card(colors)
+        .flex_shrink_0()
+        .child(actions)
+        .child(studio::supporting(
+            language.format(
+                TextKey::MemoryCompareSelectedRange,
+                &[
+                    ("start", &elapsed_number(range.start)),
+                    ("end", &elapsed_number(range.end)),
+                ],
+            ),
+            colors,
+        ))
+        .child(studio::supporting(
+            language.text(TextKey::MemoryCompareInteractionHint),
+            colors,
+        ));
+    if let Some(time) = session.analysis.cursor {
+        panel = panel.child(studio::supporting(
+            language.format(
+                TextKey::MemoryCompareCursor,
+                &[("time", &elapsed_number(time))],
+            ),
+            colors,
+        ));
+    }
+    if session
+        .series
+        .iter()
+        .any(|series| series.baseline.is_none())
+    {
+        panel = panel.child(studio::supporting(
+            language.text(TextKey::MemoryCompareDeltaNeedsBaseline),
+            colors,
+        ));
+    }
+    panel
+}
+
+fn current_session(workspace: &ImportWorkspace, id: u64) -> bool {
+    workspace
+        .memory_compare
+        .session
+        .as_ref()
+        .is_some_and(|session| session.id == id)
+}
+
+fn value_label(value: Option<i128>, unit: MetricUnit, signed: bool, language: Language) -> String {
+    value.map_or_else(
+        || language.text(TextKey::MemoryCompareUnavailable).to_owned(),
+        |value| {
+            let number = match (unit, signed) {
+                (MetricUnit::Kib, true) => format!("{:+.2}", value as f64 / 1024.0),
+                (MetricUnit::Kib, false) => format!("{:.2}", value as f64 / 1024.0),
+                (MetricUnit::Count, true) => format!("{value:+}"),
+                (MetricUnit::Count, false) => value.to_string(),
+            };
+            language.format(
+                TextKey::MemoryCompareValue,
+                &[
+                    ("value", &number),
+                    (
+                        "unit",
+                        &language.text(match unit {
+                            MetricUnit::Kib => TextKey::MemoryCompareMegabyte,
+                            MetricUnit::Count => TextKey::MemoryCompareCount,
+                        }),
+                    ),
+                ],
+            )
+        },
+    )
+}
+
+fn metric_summary_lines(
+    series: &Series,
+    key: &MetricKey,
+    session: &Session,
+    language: Language,
+    colors: &StudioColors,
+) -> Div {
+    let stats =
+        analysis::metric_summary(series, key, session.display_range(session.latest_elapsed()));
+    let mut lines = div().flex().flex_col().gap(px(2.));
+    for (label, value, signed) in [
+        (
+            TextKey::MemoryCompareCurrent,
+            stats.current.map(i128::from),
+            false,
+        ),
+        (
+            TextKey::MemoryCompareBaseline,
+            stats.baseline.map(i128::from),
+            false,
+        ),
+        (TextKey::MemoryCompareDelta, stats.delta, true),
+        (
+            TextKey::MemoryComparePeak,
+            stats.peak.map(i128::from),
+            false,
+        ),
+        (
+            TextKey::MemoryCompareMinimum,
+            stats.minimum.map(i128::from),
+            false,
+        ),
+    ] {
+        lines = lines.child(studio::supporting(
+            format!(
+                "{}: {}",
+                language.text(label),
+                value_label(value, key.unit, signed, language)
+            ),
+            colors,
+        ));
+    }
+    let mean = stats.mean.map_or_else(
+        || language.text(TextKey::MemoryCompareUnavailable).to_owned(),
+        |mean| {
+            let value = if key.unit == MetricUnit::Kib {
+                mean / 1024.0
+            } else {
+                mean
+            };
+            format!(
+                "{value:.2} {}",
+                language.text(if key.unit == MetricUnit::Kib {
+                    TextKey::MemoryCompareMegabyte
+                } else {
+                    TextKey::MemoryCompareCount
+                })
+            )
+        },
+    );
+    lines = lines
+        .child(studio::supporting(
+            format!("{}: {mean}", language.text(TextKey::MemoryCompareMean)),
+            colors,
+        ))
+        .child(studio::supporting(
+            language.format(
+                TextKey::MemoryCompareObservedAttempts,
+                &[("observed", &stats.observed), ("attempts", &stats.attempts)],
+            ),
+            colors,
+        ));
+    if let Some(baseline) = &series.baseline {
+        lines = lines.child(studio::supporting(
+            language.format(
+                TextKey::MemoryCompareBaselineAt,
+                &[
+                    ("start", &elapsed_number(baseline.started)),
+                    ("end", &elapsed_number(baseline.elapsed)),
+                ],
+            ),
+            colors,
+        ));
+    }
+    if let Some(time) = session.analysis.cursor {
+        let text = analysis::point_at(series, time).map_or_else(
+            || language.text(TextKey::MemoryCompareUnavailable).to_owned(),
+            |point| {
+                language.format(
+                    TextKey::MemoryCompareCursorObservation,
+                    &[
+                        (
+                            "value",
+                            &value_label(
+                                analysis::metric_value(series, key, point, session.analysis.mode),
+                                key.unit,
+                                session.analysis.mode == DisplayMode::Delta,
+                                language,
+                            ),
+                        ),
+                        ("start", &format!("{:.3}", point.started.as_secs_f64())),
+                        ("end", &format!("{:.3}", point.elapsed.as_secs_f64())),
+                    ],
+                )
+            },
+        );
+        lines = lines.child(studio::supporting(text, colors));
+    }
+    lines
+}
+
+fn pair_lines(
+    session: &Session,
+    key: &MetricKey,
+    language: Language,
+    colors: &StudioColors,
+) -> Div {
+    let mut lines = div().flex().flex_col();
+    if let Some(first) = session.series.first() {
+        for other in session.series.iter().skip(1) {
+            let value = match analysis::pair_difference(
+                first,
+                other,
+                key,
+                session
+                    .analysis
+                    .cursor
+                    .unwrap_or_else(|| session.latest_elapsed()),
+            ) {
+                Ok(value) => value_label(Some(value), key.unit, true, language),
+                Err(PairIssue::TimeSkew) => {
+                    language.text(TextKey::MemoryCompareTimeSkew).to_owned()
+                }
+                Err(PairIssue::Unavailable) => {
+                    language.text(TextKey::MemoryCompareUnavailable).to_owned()
+                }
+                Err(PairIssue::Incompatible) => {
+                    language.text(TextKey::MemoryCompareIncompatible).to_owned()
+                }
+            };
+            lines = lines.child(studio::supporting(
+                language.format(
+                    TextKey::MemoryCompareInstantDifference,
+                    &[
+                        ("left", &first.target.device_name),
+                        ("right", &other.target.device_name),
+                        ("value", &value),
+                    ],
+                ),
+                colors,
+            ));
+        }
+    }
+    lines
+}
+
+fn accounting_panel(
+    series: &[Series],
+    section: MetricSection,
+    language: Language,
+    colors: &StudioColors,
+) -> Div {
+    let mut panel = studio::card(colors)
+        .flex_shrink_0()
+        .child(studio::section_title(
+            language.text(TextKey::MemoryCompareShare),
+            colors,
+        ))
+        .child(studio::supporting(
+            language.text(TextKey::MemoryCompareAccountingNote),
+            colors,
+        ));
+    for (index, series) in series.iter().enumerate() {
+        let mut device = div().flex().flex_col().gap(px(2.)).child(label_swatch(
+            series.target.device_name.clone(),
+            Some(series_color(index, colors)),
+            colors,
+        ));
+        if let Some(breakdown) = analysis::pss_breakdown(series, section) {
+            device = device.child(studio::supporting(
+                format!(
+                    "{}: {}",
+                    language.text(TextKey::MemoryCompareTotalPss),
+                    value_label(
+                        Some(breakdown.total.into()),
+                        MetricUnit::Kib,
+                        false,
+                        language
+                    )
+                ),
+                colors,
+            ));
+            for row in breakdown.rows {
+                let percent = row.percent.map_or_else(
+                    || language.text(TextKey::MemoryCompareUnavailable).to_owned(),
+                    |percent| format!("{percent:.2}%"),
+                );
+                device = device.child(studio::supporting(
+                    format!(
+                        "{}: {} · {percent}",
+                        row.key.category,
+                        value_label(Some(row.value.into()), MetricUnit::Kib, false, language)
+                    ),
+                    colors,
+                ));
+            }
+            device = device.child(studio::supporting(
+                format!(
+                    "{}: {}",
+                    language.text(TextKey::MemoryCompareAccountingDifference),
+                    value_label(Some(breakdown.difference), MetricUnit::Kib, true, language)
+                ),
+                colors,
+            ));
+        } else {
+            device = device.child(studio::supporting(
+                language.text(TextKey::MemoryCompareUnavailable),
+                colors,
+            ));
+        }
+        device = device.child(studio::section_title(
+            language.text(TextKey::MemoryCompareTopGrowth),
+            colors,
+        ));
+        let growth = analysis::top_growth(series, section, 5);
+        if growth.is_empty() {
+            device = device.child(studio::supporting(
+                language.text(TextKey::MemoryCompareNoGrowth),
+                colors,
+            ));
+        }
+        for row in growth {
+            device = device.child(studio::supporting(
+                format!(
+                    "{}: {}",
+                    row.key.category,
+                    value_label(Some(row.delta), row.key.unit, true, language)
+                ),
+                colors,
+            ));
+        }
+        panel = panel.child(device);
+    }
+    panel
+}
+
+fn favorite_button(
+    key: &MetricKey,
+    id: u64,
+    favorite: bool,
+    language: Language,
+    colors: &StudioColors,
+    cx: &mut Context<ImportWorkspace>,
+) -> impl IntoElement {
+    let owned = key.clone();
+    studio::compact_text_button(
+        SharedString::from(format!("memory-compare-favorite-{key:?}")),
+        language.text(if favorite {
+            TextKey::MemoryCompareUnfavorite
+        } else {
+            TextKey::MemoryCompareFavorite
+        }),
+        true,
+        favorite,
+        colors,
+    )
+    .on_click(cx.listener(move |this, _, _, cx| {
+        if current_session(this, id) {
+            this.memory_compare_toggle_favorite(owned.clone(), cx);
+        }
+    }))
+}
+
+fn objects_table(
+    keys: &[&MetricKey],
+    session: &Session,
+    favorites: &BTreeSet<MetricKey>,
+    language: Language,
+    colors: &StudioColors,
+    cx: &mut Context<ImportWorkspace>,
 ) -> AnyElement {
     const FIELD_WIDTH: f32 = 260.;
     const DEVICE_WIDTH: f32 = 320.;
-    let width = FIELD_WIDTH + DEVICE_WIDTH * series.len() as f32;
+    let width = FIELD_WIDTH + DEVICE_WIDTH * session.series.len() as f32;
     let mut heading = div().w(px(width)).flex().bg(colors.toolbar).child(
         div()
             .w(px(FIELD_WIDTH))
@@ -763,7 +1301,7 @@ fn objects_table(
             .p_2()
             .child(language.text(TextKey::MemoryCompareObjects)),
     );
-    for (index, device) in series.iter().enumerate() {
+    for (index, device) in session.series.iter().enumerate() {
         heading = heading.child(
             div()
                 .w(px(DEVICE_WIDTH))
@@ -772,14 +1310,11 @@ fn objects_table(
                 .p_2()
                 .border_l_1()
                 .border_color(colors.border)
-                .child(
-                    label_swatch(
-                        device.target.device_name.clone(),
-                        Some(series_color(index, colors)),
-                        colors,
-                    )
-                    .min_w_0(),
-                ),
+                .child(label_swatch(
+                    device.target.device_name.clone(),
+                    Some(series_color(index, colors)),
+                    colors,
+                )),
         );
     }
     let mut table = div().min_w(px(width)).flex().flex_col().child(heading);
@@ -795,9 +1330,17 @@ fn objects_table(
                     .flex_shrink_0()
                     .min_w_0()
                     .p_2()
-                    .child(format!("{} · {}", key.category, key.measure)),
+                    .child(format!("{} · {}", key.category, key.measure))
+                    .child(favorite_button(
+                        key,
+                        session.id,
+                        favorites.contains(*key),
+                        language,
+                        colors,
+                        cx,
+                    )),
             );
-        for (index, device) in series.iter().enumerate() {
+        for device in &session.series {
             row = row.child(
                 div()
                     .w(px(DEVICE_WIDTH))
@@ -806,11 +1349,12 @@ fn objects_table(
                     .p_2()
                     .border_l_1()
                     .border_color(colors.border)
-                    .text_color(series_color(index, colors))
-                    .child(current_value_label(device, key, language)),
+                    .child(metric_summary_lines(device, key, session, language, colors)),
             );
         }
-        table = table.child(row);
+        table = table
+            .child(row)
+            .child(pair_lines(session, key, language, colors));
     }
     studio::card(colors)
         .min_w_0()
@@ -825,62 +1369,63 @@ fn objects_table(
         .into_any_element()
 }
 
+#[derive(Default)]
+struct ChartPointer {
+    bounds: Option<Bounds<Pixels>>,
+    anchor: Option<Duration>,
+}
+
+fn pointer_at(state: &ChartPointer, position: Point<Pixels>, range: TimeRange) -> Option<Duration> {
+    let bounds = state.bounds?;
+    pointer_time(
+        f32::from(position.x),
+        f32::from(bounds.origin.x + px(3.)),
+        f32::from(bounds.size.width - px(6.)),
+        range,
+    )
+}
+
 fn metric_card(
     key: &MetricKey,
-    series: &[Series],
-    start: Duration,
-    end: Duration,
+    session: &Session,
+    favorites: &BTreeSet<MetricKey>,
+    range: TimeRange,
     language: Language,
     colors: &StudioColors,
+    window: &mut Window,
+    cx: &mut Context<ImportWorkspace>,
 ) -> Div {
-    let unit = language.text(match key.unit {
-        MetricUnit::Kib => TextKey::MemoryCompareMegabyte,
-        MetricUnit::Count => TextKey::MemoryCompareCount,
-    });
-    let values = div()
-        .flex()
-        .flex_wrap()
-        .gap(px(metrics::PANEL_GAP))
-        .children(series.iter().enumerate().map(|(index, series)| {
-            let value = current_value_label(series, key, language);
-            let color = series_color(index, colors);
-            div()
-                .min_w_0()
-                .flex()
-                .flex_col()
-                .child(label_swatch(
-                    series.target.device_name.clone(),
-                    Some(color),
-                    colors,
-                ))
-                .child(studio::dense_label(value, color))
-        }));
-    let width = end.saturating_sub(start).as_secs_f64().max(f64::EPSILON);
+    let id = session.id;
+    let mode = session.analysis.mode;
+    let TimeRange { start, end } = range;
+    let span = end.saturating_sub(start).as_secs_f64().max(f64::EPSILON);
+    let mut minimum = 0;
     let mut maximum = 0;
-    let traces = series
+    let traces = session
+        .series
         .iter()
         .enumerate()
         .map(|(index, series)| {
             let points = series
                 .samples
                 .iter()
-                .filter(|point| point.elapsed >= start && point.elapsed <= end)
+                .filter(|point| range.contains(point.elapsed))
                 .map(|point| {
-                    let value = point
-                        .metrics
-                        .as_ref()
-                        .and_then(|metrics| metrics.get(key))
-                        .copied();
-                    maximum = maximum.max(value.unwrap_or_default());
-                    let x = (point.elapsed.saturating_sub(start).as_secs_f64() / width) as f32;
-                    (x, value)
+                    let value = analysis::metric_value(series, key, point, mode);
+                    if let Some(value) = value {
+                        minimum = minimum.min(value);
+                        maximum = maximum.max(value);
+                    }
+                    (
+                        ((point.elapsed.saturating_sub(start).as_secs_f64() / span) as f32),
+                        value,
+                    )
                 })
                 .collect::<Vec<_>>();
             (series_color(index, colors), points)
         })
         .collect::<Vec<_>>();
-    let scale = AxisScale::new(maximum, key.unit);
-    let maximum = scale.maximum;
+    let scale = SignedAxisScale::new(minimum, maximum, key.unit);
     let ticks = scale.ticks();
     let gutter = ticks
         .iter()
@@ -907,25 +1452,39 @@ fn metric_card(
                 .text_color(colors.secondary_text)
                 .child(label)
         }));
-    let axis_mid = start + end.saturating_sub(start) / 2;
-    let axes = div()
-        .pl(px(gutter + 3.))
-        .pr(px(3.))
-        .flex()
-        .justify_between()
-        .children([start, axis_mid, end].into_iter().map(|time| {
-            studio::supporting(
-                language.format(
-                    TextKey::MemoryCompareAxisTime,
-                    &[("time", &elapsed_number(time))],
-                ),
-                colors,
-            )
-        }));
+    let pointer = window.use_keyed_state(
+        SharedString::from(format!("memory-compare-pointer-{id}-{key:?}")),
+        cx,
+        |_, _| ChartPointer::default(),
+    );
+    let prepaint_pointer = pointer.clone();
+    let down_pointer = pointer.clone();
+    let move_pointer = pointer.clone();
+    let up_pointer = pointer.clone();
+    let outside_pointer = pointer;
     let border = colors.border;
     let axis_color = colors.secondary_text;
+    let cursor_color = colors.accent;
+    let selection_color = colors.accent.alpha(0.12);
+    let cursor = session
+        .analysis
+        .cursor
+        .filter(|time| range.contains(*time))
+        .map(|time| ((time - start).as_secs_f64() / span) as f32);
+    let selection = session.analysis.selection.and_then(|selection| {
+        let a = selection.start.max(start);
+        let b = selection.end.min(end);
+        (a <= b).then(|| {
+            (
+                ((a - start).as_secs_f64() / span) as f32,
+                ((b - start).as_secs_f64() / span) as f32,
+            )
+        })
+    });
     let chart = canvas(
-        |_, _, _| (),
+        move |bounds, _, cx| {
+            prepaint_pointer.update(cx, |state, _| state.bounds = Some(bounds));
+        },
         move |bounds, _, window, _| {
             let width = bounds.size.width - px(6.);
             let height = bounds.size.height - px(16.);
@@ -933,18 +1492,23 @@ fn metric_card(
                 return;
             }
             let origin = point(bounds.origin.x + px(3.), bounds.origin.y + px(8.));
-            for y in [0., 0.5, 1.] {
+            if let Some((a, b)) = selection {
                 paint_rect(
-                    point(origin.x, origin.y + height * y),
+                    point(origin.x + width * a, origin.y),
+                    size(width * (b - a), height),
+                    px(0.),
+                    selection_color,
+                    window,
+                );
+            }
+            for fraction in [0., 0.5, 1.] {
+                paint_rect(
+                    point(origin.x, origin.y + height * fraction),
                     size(width, px(1.)),
                     px(0.),
                     border,
                     window,
                 );
-            }
-            // Explicit left Y axis and bottom X axis, with ticks at each label.
-            paint_rect(origin, size(px(1.), height), px(0.), axis_color, window);
-            for fraction in [0., 0.5, 1.] {
                 paint_rect(
                     point(origin.x - px(3.), origin.y + height * fraction),
                     size(px(4.), px(1.)),
@@ -953,6 +1517,7 @@ fn metric_card(
                     window,
                 );
             }
+            paint_rect(origin, size(px(1.), height), px(0.), axis_color, window);
             paint_rect(
                 point(origin.x, origin.y + height),
                 size(width, px(1.)),
@@ -968,8 +1533,10 @@ fn metric_card(
                         previous = false;
                         continue;
                     };
-                    let y = (*value as f64 / maximum.max(1) as f64) as f32;
-                    let location = point(origin.x + width * *x, origin.y + height * (1. - y));
+                    let location = point(
+                        origin.x + width * *x,
+                        origin.y + height * (1. - scale.fraction(*value)),
+                    );
                     if previous {
                         line.line_to(location);
                     } else {
@@ -990,40 +1557,138 @@ fn metric_card(
                     window.paint_path(path, *color);
                 }
             }
+            if let Some(cursor) = cursor {
+                paint_rect(
+                    point(origin.x + width * cursor, origin.y),
+                    size(px(1.), height),
+                    px(0.),
+                    cursor_color,
+                    window,
+                );
+            }
         },
     )
-    .flex_1()
-    .min_w_0()
-    .h(px(104.));
-    studio::card(colors)
-        .flex_shrink_0()
-        .child(studio::section_title(
-            language.format(
-                TextKey::MemoryCompareMetric,
-                &[("category", &key.category), ("measure", &key.measure)],
-            ),
-            colors,
-        ))
-        .child(values)
+    .size_full();
+    let chart = div()
+        .id(SharedString::from(format!("memory-compare-chart-{key:?}")))
+        .flex_1()
+        .min_w_0()
+        .h(px(104.))
+        .on_mouse_down(
+            MouseButton::Left,
+            cx.listener(move |this, event: &MouseDownEvent, _, cx| {
+                if !current_session(this, id) {
+                    return;
+                }
+                if let Some(time) = pointer_at(down_pointer.read(cx), event.position, range) {
+                    down_pointer.update(cx, |state, _| state.anchor = Some(time));
+                    this.memory_compare_set_cursor(Some(time), cx);
+                }
+            }),
+        )
+        .on_mouse_move(cx.listener(move |this, event: &MouseMoveEvent, _, cx| {
+            if !current_session(this, id) {
+                return;
+            }
+            if let Some(time) = pointer_at(move_pointer.read(cx), event.position, range) {
+                let anchor = move_pointer.read(cx).anchor;
+                if event.dragging() {
+                    if let Some(anchor) = anchor {
+                        this.memory_compare_set_range(selected_interval(anchor, time), cx);
+                    }
+                } else if anchor.is_some() {
+                    move_pointer.update(cx, |state, _| state.anchor = None);
+                }
+                this.memory_compare_set_cursor(Some(time), cx);
+            }
+        }))
+        .on_mouse_up(
+            MouseButton::Left,
+            cx.listener(move |this, event: &MouseUpEvent, _, cx| {
+                if !current_session(this, id) {
+                    return;
+                }
+                let anchor = up_pointer.read(cx).anchor;
+                up_pointer.update(cx, |state, _| state.anchor = None);
+                if let Some(time) = pointer_at(up_pointer.read(cx), event.position, range) {
+                    if let Some(anchor) = anchor
+                        && let Some(selected) = selected_interval(anchor, time)
+                    {
+                        this.memory_compare_set_range(Some(selected), cx);
+                    }
+                    this.memory_compare_set_cursor(Some(time), cx);
+                }
+            }),
+        )
+        .on_mouse_up_out(
+            MouseButton::Left,
+            cx.listener(move |this, _, _, cx| {
+                if current_session(this, id) {
+                    outside_pointer.update(cx, |state, _| state.anchor = None);
+                }
+            }),
+        )
+        .child(chart);
+    let mut card = studio::card(colors).flex_shrink_0().child(
+        div()
+            .flex()
+            .items_center()
+            .justify_between()
+            .flex_wrap()
+            .child(studio::section_title(
+                language.format(
+                    TextKey::MemoryCompareMetric,
+                    &[("category", &key.category), ("measure", &key.measure)],
+                ),
+                colors,
+            ))
+            .child(favorite_button(
+                key,
+                id,
+                favorites.contains(key),
+                language,
+                colors,
+                cx,
+            )),
+    );
+    for (index, series) in session.series.iter().enumerate() {
+        card = card
+            .child(label_swatch(
+                series.target.device_name.clone(),
+                Some(series_color(index, colors)),
+                colors,
+            ))
+            .child(metric_summary_lines(series, key, session, language, colors));
+    }
+    card.child(pair_lines(session, key, language, colors))
         .child(studio::supporting(
-            language.format(
-                TextKey::MemoryCompareScale,
-                &[
-                    (
-                        "max",
-                        &if key.unit == MetricUnit::Kib {
-                            format_megabytes(maximum.max(1))
-                        } else {
-                            maximum.max(1).to_string()
-                        },
-                    ),
-                    ("unit", &unit),
-                ],
-            ),
+            language.text(match key.unit {
+                MetricUnit::Kib => TextKey::MemoryCompareMegabyte,
+                MetricUnit::Count => TextKey::MemoryCompareCount,
+            }),
             colors,
         ))
         .child(div().w_full().flex().child(y_labels).child(chart))
-        .child(axes)
+        .child(
+            div()
+                .pl(px(gutter + 3.))
+                .pr(px(3.))
+                .flex()
+                .justify_between()
+                .children(
+                    [start, start + end.saturating_sub(start) / 2, end]
+                        .into_iter()
+                        .map(|time| {
+                            studio::supporting(
+                                language.format(
+                                    TextKey::MemoryCompareAxisTime,
+                                    &[("time", &elapsed_number(time))],
+                                ),
+                                colors,
+                            )
+                        }),
+                ),
+        )
 }
 
 fn paint_rect(
@@ -1155,6 +1820,7 @@ mod tests {
             started: Duration::from_millis(1_125),
             elapsed: Duration::from_millis(9_250),
             metrics: None,
+            accounting: BTreeSet::new(),
             error: Some("timeout".into()),
         };
         let label = attempt_label(&sample, Duration::from_millis(10_500), Language::English);
@@ -1199,6 +1865,25 @@ mod tests {
             english
                 .text(TextKey::MemoryCompareMetricNote)
                 .contains("missing fields are not zero")
+        );
+    }
+    #[::core::prelude::v1::test]
+    fn signed_values_keep_decreases_zero_and_missing_distinct() {
+        assert_eq!(
+            value_label(Some(-1024), MetricUnit::Kib, true, Language::English),
+            "-1.00 M"
+        );
+        assert_eq!(
+            value_label(Some(0), MetricUnit::Kib, true, Language::English),
+            "+0.00 M"
+        );
+        assert_eq!(
+            value_label(Some(3), MetricUnit::Count, true, Language::English),
+            "+3 count"
+        );
+        assert_eq!(
+            value_label(None, MetricUnit::Kib, true, Language::English),
+            "Unavailable"
         );
     }
 }

@@ -2,7 +2,7 @@
 
 ## Source of truth
 - Status: Active
-- Last refreshed: 2026-11-02
+- Last refreshed: 2026-12-03
 - Scope: 共享桌面交互、主题和各功能设计增量。下文前半部分详细描述 Layout Inspector 层级隐藏；它不代表产品仅包含布局检查器。
 - Primary product surfaces:
   - Compose Desktop 主入口与打包：`desktop-viewer/desktop-app`
@@ -1422,7 +1422,8 @@ client (GPUI's default is a null client), so any provider request failed with
   labeled zero, midpoint and maximum ticks. Memory ticks display M; counts keep
   count units. Labels and curves share one scale; empty/tiny ranges stay legible.
   An unavailable value is not zero; leave a gap rather than joining across a failure.
-- Start only with two or more selected device/process pairs. Start a new history
+- Start with one or more selected device/process pairs: one device monitors,
+  multiple devices retain side-by-side observation. Start a new history
   on each run; Stop freezes the current results. Keep elapsed time and current
   values legible at a glance, and expose the original per-device report for
   details that cannot be normalized across Android versions.
@@ -1444,6 +1445,43 @@ client (GPUI's default is a null client), so any provider request failed with
   costs `cmd package list packages` plus `ps` per device, keeps Refresh disabled
   for most of the cycle, and rebuilds the process menus under the operator's
   search.
+
+#### Live Memory Investigation P1 (2026-12-03)
+
+- Reuse compact controls, existing StudioColors/typography and three-column charts.
+  Add per-segment baseline snapshots, absolute/signed-delta display, a shared
+  cursor, drag-selected statistics intervals and keyboard/button alternatives.
+  A new sampling run resets baseline/cursor/selection; setting a baseline never
+  rewrites original samples or substitutes earlier values for a failed attempt.
+- Current/baseline/delta remain distinct from selected-interval observed peak,
+  min, arithmetic sample mean and coverage counts. Keep missing values absent.
+  Negative deltas need a signed shared Y axis, including zero. An expired range
+  never silently becomes whole-history statistics.
+- Favorites are host display preferences with an explicit filter; persist only
+  metric identities, not samples, process IDs or heap data. Export remains a
+  complete retained-history snapshot rather than the filtered visible subset.
+- Offline report cards adapt to the content column after the navigation rail:
+  three columns on wide windows, two at 1050px and one at 700px or below. Keep
+  current/latest and analysis tables at legible minimum widths with local
+  horizontal scrolling; do not squeeze table headings into arbitrary letter
+  breaks or make the entire report overflow horizontally.
+- Summary and Detail accounting are separate evidence-backed PSS views. Include
+  actual top-level rows, omit nested Dalvik tables and auxiliary metrics from
+  their sums, preserve unknown vendor rows and expose signed accounting gaps.
+  Never invent a balancing category or add these views together. Rank Top 5
+  positive baseline growth separately in each view.
+- Shared-cursor values use actual nearby attempts, never interpolation or a
+  fallback across failures. Cross-device instantaneous difference means first
+  device minus the other, in one standard metric's original unit. Require
+  compatible semantics and a conservative 1.5-second observation-age, duration
+  and start/end-skew gate. Vendor labels alone do not establish comparability.
+- The offline HTML keeps the current six-section navigation, escaping, CSP and
+  size budget, and freezes baseline/display/cursor/selection plus complete
+  retained history and P0 audit errors. It need not execute browser scripts.
+- Long-term recording, auto-collection and formal optimization verdicts remain
+  outside P1. Preserve strong process identity and the bounded 120-second /
+  121-point history. Validate analysis with missing/zero/negative/gap fixtures,
+  interaction hit tests, report snapshots and separate native/device acceptance.
 
 ### Trace Capture Configuration (2026-11-23)
 

@@ -1,6 +1,10 @@
 //! Offline HTML snapshot of the retained live-memory comparison history.
 
-use super::axis::AxisScale;
+use super::analysis::{
+    DisplayMode, PairIssue, TimeRange, metric_summary, metric_value, pair_difference, point_at,
+    pss_breakdown, top_growth,
+};
+use super::axis::SignedAxisScale;
 use super::{
     HISTORY_WINDOW, MetricKey, MetricSection, Series, Session, TimedSample, meminfo::MetricUnit,
 };
@@ -163,6 +167,35 @@ fn render(
 
     let first = elapsed.saturating_sub(HISTORY_WINDOW);
     let window = first..=elapsed;
+    let statistics_range = session.display_range(elapsed);
+    write!(
+        html,
+        "<p class=\"analysis-mode\">{}</p><p>{}</p>",
+        Esc(language.text(match session.analysis.mode {
+            DisplayMode::Absolute => TextKey::MemoryCompareAbsolute,
+            DisplayMode::Delta => TextKey::MemoryCompareDeltaMode,
+        })),
+        Esc(&language.format(
+            TextKey::MemoryCompareSelectedRange,
+            &[
+                (
+                    "start",
+                    &format!("{:.3}", statistics_range.start.as_secs_f64())
+                ),
+                ("end", &format!("{:.3}", statistics_range.end.as_secs_f64())),
+            ]
+        )),
+    )?;
+    if let Some(cursor) = session.analysis.cursor {
+        write!(
+            html,
+            "<p>{}</p>",
+            Esc(&language.format(
+                TextKey::MemoryCompareCursor,
+                &[("time", &format!("{:.3}", cursor.as_secs_f64()))]
+            ))
+        )?;
+    }
     write!(
         html,
         "<p>{} {} &ndash; {}. {}</p>",
@@ -191,6 +224,9 @@ fn render(
             r#"<section id="{id}" class="report-panel"><h2>{}</h2>"#,
             Esc(language.text(label))
         )?;
+        if matches!(section, MetricSection::Summary | MetricSection::Detail) {
+            render_accounting(html, session, section, language)?;
+        }
         let keys: Vec<_> = metrics
             .iter()
             .copied()
@@ -199,11 +235,27 @@ fn render(
         if keys.is_empty() {
             write!(html, "<p>{}</p>", Esc(unavailable))?;
         } else if section == MetricSection::Objects {
-            render_objects_table(html, &session.series, &keys, &window, language)?;
+            render_objects_table(
+                html,
+                session,
+                &keys,
+                &window,
+                statistics_range,
+                elapsed,
+                language,
+            )?;
         } else {
             html.write_str("<div class=\"metric-grid\">")?;
             for key in keys {
-                render_metric(html, &session.series, key, &window, language)?;
+                render_metric(
+                    html,
+                    session,
+                    key,
+                    &window,
+                    statistics_range,
+                    elapsed,
+                    language,
+                )?;
             }
             html.write_str("</div>")?;
         }
@@ -272,6 +324,19 @@ fn render_attempts(
             Esc(language.text(TextKey::MemoryCompareIdentityUnverified))
         )?,
     }
+    if let Some(baseline) = &series.baseline {
+        write!(
+            html,
+            "<p>{}</p>",
+            Esc(&language.format(
+                TextKey::MemoryCompareBaselineAt,
+                &[
+                    ("start", &format!("{:.3}", baseline.started.as_secs_f64())),
+                    ("end", &format!("{:.3}", baseline.elapsed.as_secs_f64())),
+                ]
+            ))
+        )?;
+    }
     if series.ended {
         write!(
             html,
@@ -322,11 +387,14 @@ fn display_value(value: u64, unit: MetricUnit) -> String {
 
 fn render_objects_table(
     html: &mut BoundedHtml,
-    series: &[Series],
+    session: &Session,
     keys: &[&MetricKey],
     window: &RangeInclusive<Duration>,
+    statistics_range: TimeRange,
+    elapsed: Duration,
     language: Language,
 ) -> fmt::Result {
+    let series = &session.series;
     write!(
         html,
         "<article class=\"objects-table\"><div class=\"table\"><table><thead><tr><th>{}</th>",
@@ -359,41 +427,82 @@ fn render_objects_table(
                 .then(|| {
                     window_samples(device, window)
                         .next_back()
-                        .and_then(|sample| sample.metrics.as_ref()?.get(*key))
+                        .and_then(|sample| metric_value(device, key, sample, session.analysis.mode))
                 })
                 .flatten();
             match value {
-                Some(value) => write!(html, "<td style=\"color:{}\">{value}</td>", Color(index))?,
+                Some(value) => write!(
+                    html,
+                    "<td style=\"color:{}\">{}</td>",
+                    Color(index),
+                    display_signed(value, key.unit)
+                )?,
                 None => html.write_str("<td>&mdash;</td>")?,
             }
         }
         html.write_str("</tr>")?;
     }
-    html.write_str("</tbody></table></div></article>")
+    html.write_str("</tbody></table></div>")?;
+    for key in keys {
+        write!(
+            html,
+            "<h3>{} / {}</h3>",
+            Esc(&key.category),
+            Esc(&key.measure)
+        )?;
+        render_metric_analysis(html, session, key, statistics_range, elapsed, language)?;
+    }
+    html.write_str("</article>")
+}
+
+fn display_signed(value: i128, unit: MetricUnit) -> String {
+    match unit {
+        MetricUnit::Kib => format!("{:.2}", value as f64 / 1024.0),
+        MetricUnit::Count => value.to_string(),
+    }
+}
+
+fn write_optional(html: &mut BoundedHtml, value: Option<i128>, unit: MetricUnit) -> fmt::Result {
+    match value {
+        Some(value) => html.write_str(&display_signed(value, unit)),
+        None => html.write_str("&mdash;"),
+    }
+}
+
+fn plot_x(time: Duration, first: Duration, last: Duration) -> u32 {
+    let span = last.saturating_sub(first).as_secs_f64();
+    if span == 0.0 {
+        190
+    } else {
+        190 + (554.0 * time.saturating_sub(first).as_secs_f64() / span).round() as u32
+    }
 }
 
 fn render_metric(
     html: &mut BoundedHtml,
-    series: &[Series],
+    session: &Session,
     key: &MetricKey,
     window: &RangeInclusive<Duration>,
+    statistics_range: TimeRange,
+    elapsed: Duration,
     language: Language,
 ) -> fmt::Result {
+    let series = &session.series;
     let (first, last) = (*window.start(), *window.end());
     let unit = language.text(match key.unit {
         MetricUnit::Kib => TextKey::MemoryCompareMegabyte,
         MetricUnit::Count => TextKey::MemoryCompareCount,
     });
-    let max = series
+    let values = series
         .iter()
-        .flat_map(|s| window_samples(s, window))
-        .filter_map(|s| s.metrics.as_ref()?.get(key))
-        .copied()
-        .max()
-        .unwrap_or(0)
-        .max(1);
-    let scale = AxisScale::new(max, key.unit);
-    let max = scale.maximum;
+        .flat_map(|device| {
+            window_samples(device, window)
+                .filter_map(|point| metric_value(device, key, point, session.analysis.mode))
+        })
+        .collect::<Vec<_>>();
+    let minimum = values.iter().copied().min().unwrap_or(0).min(0);
+    let maximum = values.iter().copied().max().unwrap_or(0).max(0);
+    let scale = SignedAxisScale::new(minimum, maximum, key.unit);
     write!(
         html,
         r#"<article><h3>{} / {} <small>({})</small></h3><svg viewBox="0 0 760 210" role="img"><title>{} / {} · {}</title><text class="axis-unit" x="182" y="12" text-anchor="end">{}</text><path class="axis" d="M190 24V168H744"/>"#,
@@ -405,6 +514,18 @@ fn render_metric(
         Esc(unit),
         Esc(unit),
     )?;
+    if let Some(selection) = session.analysis.selection {
+        let left = selection.start.max(first);
+        let right = selection.end.min(last);
+        if left <= right {
+            let x = plot_x(left, first, last);
+            let width = plot_x(right, first, last).saturating_sub(x);
+            write!(
+                html,
+                r#"<rect class="selected-range" x="{x}" y="24" width="{width}" height="144"/>"#
+            )?;
+        }
+    }
     for (fraction, label) in scale.ticks() {
         let y = 24. + 144. * fraction;
         write!(
@@ -413,6 +534,10 @@ fn render_metric(
             Esc(&label),
         )?;
     }
+    if minimum < 0 {
+        let zero = 168. - 144. * scale.fraction(0);
+        write!(html, r#"<path class="zero-axis" d="M190 {zero}H744"/>"#)?;
+    }
     write!(
         html,
         r#"<text x="190" y="197">{}</text><text x="744" y="197" text-anchor="end">{}</text>"#,
@@ -420,10 +545,9 @@ fn render_metric(
         Time(last)
     )?;
     for (index, device) in series.iter().enumerate() {
-        let mut points = window_samples(device, window)
-            .filter_map(|s| s.metrics.as_ref()?.get(key))
-            .peekable();
-        if points.peek().is_none() {
+        if !window_samples(device, window)
+            .any(|point| metric_value(device, key, point, session.analysis.mode).is_some())
+        {
             continue;
         }
         write!(
@@ -431,46 +555,50 @@ fn render_metric(
             r#"<path class="series" stroke="{}" d=""#,
             Color(index)
         )?;
-        let span = last.saturating_sub(first).as_secs_f64();
         let mut in_run = false;
-        for sample in window_samples(device, window) {
-            let Some(value) = sample.metrics.as_ref().and_then(|m| m.get(key)) else {
+        for point in window_samples(device, window) {
+            let Some(value) = metric_value(device, key, point, session.analysis.mode) else {
                 in_run = false;
                 continue;
             };
-            let x = if span == 0.0 {
-                190
-            } else {
-                190 + (554.0 * sample.elapsed.saturating_sub(first).as_secs_f64() / span).round()
-                    as u32
-            };
-            let y = 168 - (144.0 * (*value as f64 / max as f64)).round() as u32;
+            let x = plot_x(point.elapsed, first, last);
+            let y = 168 - (144. * scale.fraction(value)).round() as u32;
             if in_run {
-                write!(html, " {x} {y}")?; // Coordinates after a moveto imply lineto.
+                write!(html, " {x} {y}")?;
             } else {
-                // A short line with round caps makes a one-sample run visible.
                 write!(html, "M{x} {y}h.01M{x} {y}")?;
                 in_run = true;
             }
         }
         html.write_str("\"/>")?;
     }
+    if let Some(cursor) = session
+        .analysis
+        .cursor
+        .filter(|cursor| window.contains(cursor))
+    {
+        let x = plot_x(cursor, first, last);
+        write!(html, r#"<path class="shared-cursor" d="M{x} 24V168"/>"#)?;
+    }
     write!(
         html,
-        "</svg><div class=\"table\"><table><thead><tr><th>{}</th><th>{}</th><th>{}</th><th>{}</th></tr></thead><tbody>",
+        "</svg><div class=\"table latest-observations\"><table><thead><tr><th>{}</th><th>{}</th><th>{}</th><th>{}</th></tr></thead><tbody>",
         Esc(language.text(TextKey::MemoryCompareReportDevice)),
         Esc(language.text(TextKey::MemoryCompareReportAtLastAttempt)),
         Esc(language.text(TextKey::MemoryCompareReportLatestValue)),
-        Esc(language.text(TextKey::MemoryCompareReportValueCount))
+        Esc(language.text(TextKey::MemoryCompareReportValueCount)),
     )?;
     for (index, device) in series.iter().enumerate() {
-        let mut values = window_samples(device, window)
-            .rev()
-            .filter_map(|s| Some((s.elapsed, s.metrics.as_ref()?.get(key)?)));
+        let mut values = window_samples(device, window).rev().filter_map(|point| {
+            Some((
+                point.elapsed,
+                metric_value(device, key, point, session.analysis.mode)?,
+            ))
+        });
         let latest = values.next();
         let current = window_samples(device, window)
             .next_back()
-            .and_then(|s| s.metrics.as_ref()?.get(key));
+            .and_then(|point| metric_value(device, key, point, session.analysis.mode));
         write!(
             html,
             "<tr><th scope=\"row\">{}{} <small>[{}]</small></th><td>",
@@ -478,19 +606,10 @@ fn render_metric(
             Esc(&device.target.device_name),
             Esc(&device.target.serial)
         )?;
-        if let Some(value) = current {
-            write!(html, "{}", display_value(*value, key.unit))?;
-        } else {
-            html.write_str("&mdash;")?;
-        }
+        write_optional(html, current, key.unit)?;
         html.write_str("</td><td>")?;
-        if let Some((elapsed, value)) = latest {
-            write!(
-                html,
-                "{} ({})",
-                display_value(*value, key.unit),
-                Time(elapsed)
-            )?;
+        if let Some((time, value)) = latest {
+            write!(html, "{} ({})", display_signed(value, key.unit), Time(time))?;
         } else {
             html.write_str("&mdash;")?;
         }
@@ -500,7 +619,194 @@ fn render_metric(
             usize::from(latest.is_some()) + values.count()
         )?;
     }
-    html.write_str("</tbody></table></div></article>")
+    html.write_str("</tbody></table></div>")?;
+    render_metric_analysis(html, session, key, statistics_range, elapsed, language)?;
+    html.write_str("</article>")
+}
+
+fn render_metric_analysis(
+    html: &mut BoundedHtml,
+    session: &Session,
+    key: &MetricKey,
+    range: TimeRange,
+    elapsed: Duration,
+    language: Language,
+) -> fmt::Result {
+    html.write_str("<div class=\"table metric-analysis\"><table><thead><tr>")?;
+    for label in [
+        TextKey::MemoryCompareReportDevice,
+        TextKey::MemoryCompareCurrent,
+        TextKey::MemoryCompareBaseline,
+        TextKey::MemoryCompareDelta,
+        TextKey::MemoryComparePeak,
+        TextKey::MemoryCompareMinimum,
+        TextKey::MemoryCompareMean,
+        TextKey::MemoryCompareReportValueCount,
+    ] {
+        write!(html, "<th>{}</th>", Esc(language.text(label)))?;
+    }
+    html.write_str("</tr></thead><tbody>")?;
+    for (index, device) in session.series.iter().enumerate() {
+        let summary = metric_summary(device, key, range);
+        write!(
+            html,
+            "<tr><th>{}{}</th>",
+            Swatch(index),
+            Esc(&device.target.device_name)
+        )?;
+        for value in [
+            summary.current.map(i128::from),
+            summary.baseline.map(i128::from),
+            summary.delta,
+            summary.peak.map(i128::from),
+            summary.minimum.map(i128::from),
+        ] {
+            html.write_str("<td>")?;
+            write_optional(html, value, key.unit)?;
+            html.write_str("</td>")?;
+        }
+        match summary.mean {
+            Some(value) => write!(
+                html,
+                "<td>{:.2}</td>",
+                if key.unit == MetricUnit::Kib {
+                    value / 1024.
+                } else {
+                    value
+                }
+            )?,
+            None => html.write_str("<td>&mdash;</td>")?,
+        }
+        write!(
+            html,
+            "<td>{}</td></tr>",
+            Esc(&language.format(
+                TextKey::MemoryCompareObservedAttempts,
+                &[
+                    ("observed", &summary.observed),
+                    ("attempts", &summary.attempts)
+                ]
+            ))
+        )?;
+    }
+    html.write_str("</tbody></table></div>")?;
+    let reference = session.analysis.cursor.unwrap_or(elapsed);
+    if let Some(cursor) = session.analysis.cursor {
+        write!(
+            html,
+            "<div class=\"cursor-evidence\"><p>{}</p>",
+            Esc(&language.format(
+                TextKey::MemoryCompareCursor,
+                &[("time", &format!("{:.3}", cursor.as_secs_f64()))]
+            ))
+        )?;
+        for device in &session.series {
+            write!(html, "<p>{}: ", Esc(&device.target.device_name))?;
+            let attempt = point_at(device, cursor);
+            let value =
+                attempt.and_then(|point| metric_value(device, key, point, session.analysis.mode));
+            write_optional(html, value, key.unit)?;
+            if let Some(point) = attempt {
+                write!(html, " ({}–{})", Time(point.started), Time(point.elapsed))?;
+            }
+            html.write_str("</p>")?;
+        }
+        html.write_str("</div>")?;
+    }
+    if let Some(first) = session.series.first().filter(|_| session.series.len() > 1) {
+        html.write_str("<div class=\"instant-differences\">")?;
+        for other in session.series.iter().skip(1) {
+            let value = match pair_difference(first, other, key, reference) {
+                Ok(value) => display_signed(value, key.unit),
+                Err(PairIssue::TimeSkew) => {
+                    language.text(TextKey::MemoryCompareTimeSkew).to_owned()
+                }
+                Err(PairIssue::Unavailable) => {
+                    language.text(TextKey::MemoryCompareUnavailable).to_owned()
+                }
+                Err(PairIssue::Incompatible) => {
+                    language.text(TextKey::MemoryCompareIncompatible).to_owned()
+                }
+            };
+            write!(
+                html,
+                "<p>{}</p>",
+                Esc(&language.format(
+                    TextKey::MemoryCompareInstantDifference,
+                    &[
+                        ("left", &first.target.device_name),
+                        ("right", &other.target.device_name),
+                        ("value", &value)
+                    ]
+                ))
+            )?;
+        }
+        html.write_str("</div>")?;
+    }
+    Ok(())
+}
+
+fn render_accounting(
+    html: &mut BoundedHtml,
+    session: &Session,
+    section: MetricSection,
+    language: Language,
+) -> fmt::Result {
+    for (index, device) in session.series.iter().enumerate() {
+        if let Some(parts) = pss_breakdown(device, section) {
+            write!(
+                html,
+                "<details class=\"pss-accounting\" open><summary>{}{} · {}</summary><div class=\"table\"><table><thead><tr><th>{}</th><th>{}</th><th>{}</th></tr></thead><tbody>",
+                Swatch(index),
+                Esc(&device.target.device_name),
+                Esc(language.text(TextKey::MemoryCompareTotalPss)),
+                Esc(language.text(TextKey::MemoryCompareReportMetric)),
+                Esc(language.text(TextKey::MemoryCompareCurrent)),
+                Esc(language.text(TextKey::MemoryCompareShare))
+            )?;
+            for row in &parts.rows {
+                write!(
+                    html,
+                    "<tr><th>{}</th><td>{}</td><td>",
+                    Esc(&row.key.category),
+                    display_value(row.value, MetricUnit::Kib)
+                )?;
+                match row.percent {
+                    Some(percent) => write!(html, "{percent:.2}%")?,
+                    None => html.write_str("&mdash;")?,
+                }
+                html.write_str("</td></tr>")?;
+            }
+            write!(
+                html,
+                "<tr><th>{}</th><td>{}</td><td>—</td></tr><tr><th>{}</th><td>{}</td><td>—</td></tr></tbody></table></div></details>",
+                Esc(language.text(TextKey::MemoryCompareTotalPss)),
+                display_value(parts.total, MetricUnit::Kib),
+                Esc(language.text(TextKey::MemoryCompareAccountingDifference)),
+                display_signed(parts.difference, MetricUnit::Kib)
+            )?;
+        }
+        let growth = top_growth(device, section, 5);
+        if !growth.is_empty() {
+            write!(
+                html,
+                "<details class=\"top-growth\" open><summary>{}{} · {}</summary><ol>",
+                Swatch(index),
+                Esc(&device.target.device_name),
+                Esc(language.text(TextKey::MemoryCompareTopGrowth))
+            )?;
+            for row in growth {
+                write!(
+                    html,
+                    "<li>{}: {}</li>",
+                    Esc(&row.key.category),
+                    display_signed(row.delta, MetricUnit::Kib)
+                )?;
+            }
+            html.write_str("</ol></details>")?;
+        }
+    }
+    Ok(())
 }
 
 struct Time(Duration);
@@ -561,8 +867,8 @@ body:not(:has(.report-panel:target)) #nav-summary,body:has(#summary:target) #nav
 @media print{html,body{height:auto;overflow:visible}.report-shell{display:block;height:auto;overflow:visible}.report-nav{display:none}.report-content{overflow:visible}.report-content .report-panel,#summary,.report-content:has(.report-panel:target) .report-panel{display:block}}
 section,article,details{margin:16px 0}article,details,.table{background:white;border:1px solid #dbe3ef;border-radius:8px}article,details{padding:12px}article h3{margin:0}article .table{border:0}.table{overflow:auto}.metric-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;align-items:start}.metric-grid article{min-width:0;margin:0}.objects-table{margin-top:16px}
 table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}th,td{text-align:left;padding:8px 12px;border-bottom:1px solid #e2e8f0;min-width:70px;overflow-wrap:anywhere}.objects-table th,.objects-table td{min-width:220px}.objects-table th:first-child{min-width:260px}.objects-table th+th,.objects-table td+td{border-left:1px solid #dbe3ef}
-svg{display:block;width:100%;height:auto}svg text{fill:#475569;font-size:18px}.y-tick{font-size:22px;font-variant-numeric:tabular-nums}.axis-unit{font-size:18px}.axis,.grid,.series{fill:none}.axis{stroke:#64748b}.grid{stroke:#e2e8f0}.series{stroke-width:2;stroke-linejoin:round;stroke-linecap:round}.swatch{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px}
-@media(max-width:800px){.metric-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:560px){.metric-grid{grid-template-columns:minmax(0,1fr)}}
+svg{display:block;width:100%;height:auto}svg text{fill:#475569;font-size:18px}.y-tick{font-size:22px;font-variant-numeric:tabular-nums}.axis-unit{font-size:18px}.axis,.grid,.series{fill:none}.axis{stroke:#64748b}.grid{stroke:#e2e8f0}.selected-range{fill:#d6e4fc;fill-opacity:.45}.shared-cursor{stroke:#334155;stroke-width:1.5;stroke-dasharray:4 3;fill:none}.zero-axis{stroke:#64748b;stroke-dasharray:3 3;fill:none}.latest-observations table{min-width:460px}.metric-analysis table{min-width:920px}.latest-observations th,.metric-analysis th{overflow-wrap:normal;word-break:normal}.latest-observations th:first-child,.latest-observations td:first-child{min-width:150px}.metric-analysis th,.metric-analysis td{min-width:110px}.series{stroke-width:2;stroke-linejoin:round;stroke-linecap:round}.swatch{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px}
+@media(max-width:1050px){.metric-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:700px){.metric-grid{grid-template-columns:minmax(0,1fr)}}
 summary{cursor:pointer;font-weight:600}pre{white-space:pre-wrap;overflow:auto;max-height:32em;background:#f1f5f9;padding:10px}
 .raw-comparison{max-width:100%;overflow-x:auto}.raw-grid{display:flex;flex-wrap:nowrap;gap:16px;align-items:start}.raw-device{flex:1 0 520px;min-width:520px;min-inline-size:520px;margin:0;overflow:hidden}.raw-device summary,.raw-process{overflow-wrap:anywhere}.raw-device pre{white-space:pre;overflow-wrap:normal;word-break:normal;tab-size:8;font:12px/1.5 ui-monospace,Consolas,monospace;overflow:auto;max-height:none;margin-bottom:0}
 "#;
@@ -579,6 +885,7 @@ mod tests {
             started: Instant::now(),
             stopped_at: Some(Duration::from_secs(10)),
             cancel: CancellationToken::new(),
+            analysis: Default::default(),
             series: (0..devices)
                 .map(|index| {
                     Series::new(Target {
@@ -604,6 +911,7 @@ mod tests {
 
     fn sample(seconds: u64, metrics: Option<BTreeMap<MetricKey, u64>>) -> TimedSample {
         TimedSample {
+            accounting: BTreeSet::new(),
             started: Duration::from_secs(seconds),
             elapsed: Duration::from_secs(seconds),
             error: metrics.is_none().then(|| "Fixture failed attempt".into()),
@@ -680,12 +988,14 @@ mod tests {
         });
         session.series[0].samples.extend([
             TimedSample {
+                accounting: BTreeSet::new(),
                 started: Duration::from_millis(1_125),
                 elapsed: Duration::from_millis(9_250),
                 metrics: None,
                 error: Some("timeout <early>".into()),
             },
             TimedSample {
+                accounting: BTreeSet::new(),
                 started: Duration::from_millis(9_350),
                 elapsed: Duration::from_millis(9_950),
                 metrics: Some(BTreeMap::new()),
@@ -693,6 +1003,7 @@ mod tests {
             },
         ]);
         session.series[1].samples.push_back(TimedSample {
+            accounting: BTreeSet::new(),
             started: Duration::from_millis(1_500),
             elapsed: Duration::from_millis(9_500),
             metrics: None,
@@ -848,7 +1159,8 @@ mod tests {
     #[test]
     fn objects_compare_values_without_charts_and_memory_uses_three_columns() {
         let mut session = session(2);
-        let object_key = key(MetricSection::Objects, "Views");
+        let mut object_key = key(MetricSection::Objects, "Views");
+        object_key.unit = MetricUnit::Count;
         let total_key = key(MetricSection::Summary, "Total");
         session.series[0].samples.push_back(sample(
             1,
@@ -897,6 +1209,183 @@ mod tests {
         );
         assert!(html.contains("viewBox=\"0 0 760 210\""));
         assert!(html.contains("M190 24V168H744"));
+    }
+
+    fn pss_key(section: MetricSection, category: &str) -> MetricKey {
+        MetricKey {
+            section,
+            category: category.into(),
+            measure: "PSS".into(),
+            unit: MetricUnit::Kib,
+        }
+    }
+
+    #[test]
+    fn single_device_delta_report_preserves_negative_values_and_missing_baselines() {
+        let mut session = session(1);
+        let pss = pss_key(MetricSection::Summary, "Total");
+        let rss = MetricKey {
+            measure: "RSS".into(),
+            ..pss.clone()
+        };
+        session.series[0].baseline = Some(sample(1, Some(BTreeMap::from([(pss.clone(), 4096)]))));
+        session.series[0]
+            .samples
+            .push_back(sample(2, Some(BTreeMap::from([(pss, 1024), (rss, 8192)]))));
+        session.analysis.mode = DisplayMode::Delta;
+        let html = render_html(&session, Duration::from_secs(3), Language::English).unwrap();
+        assert!(html.contains("text-anchor=\"end\">-3.00</text>"));
+        assert!(html.contains("<td>-3.00</td>"));
+        assert_eq!(
+            html.matches("<path class=\"series\"").count(),
+            1,
+            "unreported baseline is not zero"
+        );
+        assert!(html.contains("Baseline observation: 1.000–1.000 s"));
+        assert!(!html.contains("class=\"instant-differences\""));
+    }
+
+    #[test]
+    fn selected_statistics_do_not_replace_current_or_expand_to_the_full_history() {
+        let mut session = session(1);
+        let key = pss_key(MetricSection::Summary, "Total");
+        for (second, value) in [(1, 1024), (2, 2048), (3, 4096), (4, 8192)] {
+            session.series[0]
+                .samples
+                .push_back(sample(second, Some(BTreeMap::from([(key.clone(), value)]))));
+        }
+        session.analysis.selection = Some(TimeRange {
+            start: Duration::from_secs(2),
+            end: Duration::from_secs(3),
+        });
+        let html = render_html(&session, Duration::from_secs(4), Language::English).unwrap();
+        assert!(html.contains("Statistics range: 2.000–3.000 s"));
+        assert!(html.contains("class=\"selected-range\""));
+        assert!(html.contains("<td>8.00</td><td>&mdash;</td><td>&mdash;</td><td>4.00</td><td>2.00</td><td>3.00</td><td>Observed 2 / 2 attempts</td>"));
+        session.analysis.selection = Some(TimeRange {
+            start: Duration::ZERO,
+            end: Duration::ZERO,
+        });
+        let html = render_html(&session, Duration::from_secs(4), Language::English).unwrap();
+        assert!(html.contains("Observed 0 / 0 attempts"));
+        assert!(html.contains("<td>8.00</td><td>&mdash;</td><td>&mdash;</td><td>&mdash;</td><td>&mdash;</td><td>&mdash;</td>"));
+    }
+
+    #[test]
+    fn shared_cursor_difference_requires_time_and_semantic_compatibility() {
+        let mut session = session(2);
+        let key = pss_key(MetricSection::Summary, "Total");
+        session.series[0].target.device_name = "Left".into();
+        session.series[1].target.device_name = "Right".into();
+        session.series[0]
+            .samples
+            .push_back(sample(2, Some(BTreeMap::from([(key.clone(), 2048)]))));
+        session.series[1]
+            .samples
+            .push_back(sample(2, Some(BTreeMap::from([(key.clone(), 1024)]))));
+        session.analysis.cursor = Some(Duration::from_secs(2));
+        let html = render_html(&session, Duration::from_secs(3), Language::English).unwrap();
+        assert!(html.contains("class=\"shared-cursor\""));
+        assert!(html.contains("Left − Right: 1.00"));
+        assert!(html.contains("2.000 s–2.000 s"));
+        session.series[1].samples.push_back(sample(3, None));
+        session.analysis.cursor = Some(Duration::from_secs(3));
+        let html = render_html(&session, Duration::from_secs(3), Language::English).unwrap();
+        assert!(html.contains("Left − Right: Unavailable"));
+        session.analysis.cursor = Some(Duration::from_secs(8));
+        let html = render_html(&session, Duration::from_secs(8), Language::English).unwrap();
+        assert!(html.contains(Language::English.text(TextKey::MemoryCompareTimeSkew)));
+        let vendor = pss_key(MetricSection::Summary, "Vendor metric");
+        for device in &mut session.series {
+            device.samples.clear();
+            device
+                .samples
+                .push_back(sample(2, Some(BTreeMap::from([(vendor.clone(), 1024)]))));
+        }
+        session.analysis.cursor = Some(Duration::from_secs(2));
+        let html = render_html(&session, Duration::from_secs(3), Language::English).unwrap();
+        assert!(html.contains(Language::English.text(TextKey::MemoryCompareIncompatible)));
+    }
+
+    #[test]
+    fn accounting_views_preserve_vendor_rows_and_never_add_auxiliary_or_nested_values() {
+        let mut session = session(1);
+        let summary_total = pss_key(MetricSection::Summary, "Total");
+        let summary_java = pss_key(MetricSection::Summary, "Java Heap");
+        let vendor = pss_key(MetricSection::Summary, "Vendor <row>");
+        let detail_total = pss_key(MetricSection::Detail, "Total");
+        let detail_dalvik = pss_key(MetricSection::Detail, "Dalvik Heap");
+        let nested = pss_key(MetricSection::Detail, ".Heap");
+        let aux = MetricKey {
+            section: MetricSection::Objects,
+            category: "Bitmap".into(),
+            measure: "Size".into(),
+            unit: MetricUnit::Kib,
+        };
+        let mut point = sample(
+            2,
+            Some(BTreeMap::from([
+                (summary_total, 10_240),
+                (summary_java.clone(), 4096),
+                (vendor.clone(), 1024),
+                (detail_total, 8192),
+                (detail_dalvik.clone(), 3072),
+                (nested, 2048),
+                (aux, 1_000_000),
+            ])),
+        );
+        point
+            .accounting
+            .extend([summary_java, vendor, detail_dalvik]);
+        session.series[0].samples.push_back(point);
+        let html = render_html(&session, Duration::from_secs(3), Language::English).unwrap();
+        assert_eq!(html.matches("class=\"pss-accounting\"").count(), 2);
+        assert!(html.contains("<th>Vendor &lt;row&gt;</th><td>1.00</td><td>10.00%</td>"));
+        assert!(html.contains("<th>Java Heap</th><td>4.00</td><td>40.00%</td>"));
+        let details = html
+            .split("<section id=\"detail\" class=\"report-panel\">")
+            .nth(1)
+            .unwrap();
+        let accounting = details
+            .split("class=\"pss-accounting\"")
+            .nth(1)
+            .unwrap()
+            .split("</details>")
+            .next()
+            .unwrap();
+        assert!(accounting.contains("<th>Dalvik Heap</th><td>3.00</td><td>37.50%</td>"));
+        assert!(!accounting.contains(".Heap"));
+        assert!(!accounting.contains("Bitmap"));
+        assert!(
+            accounting.contains("<td>5.00</td>"),
+            "unclassified difference is not redistributed"
+        );
+    }
+
+    #[test]
+    fn report_cards_preserve_table_widths_and_adapt_to_the_content_column() {
+        let mut session = session(1);
+        session.series[0].samples.push_back(sample(
+            1,
+            Some(BTreeMap::from([(
+                pss_key(MetricSection::Summary, "Total"),
+                1024,
+            )])),
+        ));
+        let html = render_html(&session, Duration::from_secs(2), Language::English).unwrap();
+        assert!(html.contains("class=\"table latest-observations\""));
+        assert!(html.contains(".latest-observations table{min-width:460px}"));
+        assert!(html.contains(".metric-analysis table{min-width:920px}"));
+        assert!(html.contains(
+            ".latest-observations th,.metric-analysis th{overflow-wrap:normal;word-break:normal}"
+        ));
+        assert!(html.contains(
+            "@media(max-width:1050px){.metric-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}"
+        ));
+        assert!(html.contains(
+            "@media(max-width:700px){.metric-grid{grid-template-columns:minmax(0,1fr)}}"
+        ));
+        assert!(html.contains(".table{overflow:auto}"));
     }
 
     #[test]
