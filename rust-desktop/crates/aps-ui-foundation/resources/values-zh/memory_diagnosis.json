@@ -1,1 +1,5 @@
-{"memory_diagnosis_title": "诊断会话"}
+{
+  "memory_diagnosis_title": "诊断会话",
+  "memory_comprehensive_title": "完整内存采集",
+  "memory_comprehensive_empty": "尚未采集完整会话"
+}

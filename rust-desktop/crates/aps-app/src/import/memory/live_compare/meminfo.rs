@@ -3,13 +3,13 @@
 use std::collections::BTreeMap;
 
 #[derive(Debug)]
-pub(super) struct MeminfoSample {
+pub(in crate::import::memory) struct MeminfoSample {
     pub metrics: BTreeMap<MetricKey, u64>,
     pub raw: String,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) struct MetricKey {
+pub(in crate::import::memory) struct MetricKey {
     pub section: MetricSection,
     pub category: String,
     pub measure: String,
@@ -17,7 +17,7 @@ pub(super) struct MetricKey {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum MetricSection {
+pub(in crate::import::memory) enum MetricSection {
     Summary,
     Detail,
     Objects,
@@ -26,7 +26,7 @@ pub(super) enum MetricSection {
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(super) enum MetricUnit {
+pub(in crate::import::memory) enum MetricUnit {
     Kib,
     Count,
 }
@@ -37,7 +37,7 @@ use MetricUnit::{Count, Kib};
 type Metrics = BTreeMap<MetricKey, u64>;
 type Columns = Vec<(&'static str, usize)>; // Measure and right-aligned column end.
 
-pub(super) fn parse_meminfo(
+pub(in crate::import::memory) fn parse_meminfo(
     stdout: &str,
     expected_pid: u32,
     expected_name: &str,

@@ -2,6 +2,7 @@
 //!
 //! All heap analysis runs in the isolated `aps-memory` worker; this module owns
 //! the GPUI state machine, background queries and the Compose-shaped page.
+pub(super) mod comprehensive;
 pub(super) mod advanced;
 pub(crate) use advanced::{OpenVerifiedArtSource, OpenVerifiedNativeSource};
 pub(super) mod ai;
@@ -124,6 +125,7 @@ impl ImportWorkspace {
             MemoryViewMode::LiveCompare => self.render_memory_live_compare(window, &colors, cx),
             MemoryViewMode::Diagnosis => self.render_memory_diagnosis(window, &colors, cx),
             MemoryViewMode::History => self.render_memory_history(window, &colors, cx),
+            MemoryViewMode::Comprehensive => self.render_memory_comprehensive(window, &colors, cx),
         };
         root.child(content)
             .child(self.render_memory_status(&colors, cx))
@@ -1020,7 +1022,7 @@ impl ImportWorkspace {
     /// runs in release builds and never fabricates evidence: it only selects a
     /// published view/row that a user could select by clicking.
     #[cfg(debug_assertions)]
-    pub(in crate::import) fn memory_debug_seed(&mut self, cx: &mut Context<Self>) {
+    pub(crate) fn memory_debug_seed(&mut self, cx: &mut Context<Self>) {
         let Ok(view) = std::env::var("APS_MEMORY_VIEW") else {
             return;
         };
@@ -1034,6 +1036,7 @@ impl ImportWorkspace {
             "bitmaps" => MemoryViewMode::BitmapDump,
             "native" => MemoryViewMode::NativeHeap,
             "art" => MemoryViewMode::SampledArt,
+            "comprehensive" => MemoryViewMode::Comprehensive,
             _ => return,
         };
         self.memory_state.view_mode = mode;

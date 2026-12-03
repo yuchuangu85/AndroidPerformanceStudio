@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="zh-CN">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Android 单次会话内存采集指南</title>
+  <style>
+    :root { color-scheme: light; --ink: #202a33; --muted: #52616b; --line: #cbd4d9; --paper: #fff; --wash: #f2f5f6; --accent: #075d70; --note: #eef6f7; }
+    * { box-sizing: border-box; }
+    html { scroll-behavior: smooth; }
+    body { margin: 0; background: var(--paper); color: var(--ink); font: 16px/1.72 system-ui, -apple-system, "Noto Sans CJK SC", "Microsoft YaHei", sans-serif; }
+    main { max-width: 1120px; margin: 0 auto; padding: 32px clamp(16px, 4vw, 48px) 64px; }
+    h1, h2, h3 { line-height: 1.35; }
+    h1 { font-size: 2rem; margin: 0 0 .5rem; }
+    h2 { margin-top: 2.3rem; padding-bottom: .35rem; border-bottom: 1px solid var(--line); font-size: 1.45rem; }
+    h3 { margin-top: 1.6rem; font-size: 1.12rem; }
+    p, li { max-width: 85ch; }
+    a { color: var(--accent); text-underline-offset: .16em; }
+    .lede { color: var(--muted); margin: 0 0 1.5rem; }
+    .note { background: var(--note); border-left: 4px solid var(--accent); padding: .75rem 1rem; margin: 1.2rem 0; }
+    nav { border-block: 1px solid var(--line); padding: 1rem 0; margin: 1.5rem 0; }
+    nav ul { columns: 2; margin: .4rem 0; padding-left: 1.3rem; }
+    .table-scroll { overflow-x: auto; margin: 1rem 0 1.5rem; border: 1px solid var(--line); }
+    table { width: 100%; min-width: 980px; border-collapse: collapse; font-size: .93rem; }
+    th, td { vertical-align: top; text-align: left; border: 1px solid var(--line); padding: .65rem .75rem; }
+    th { background: var(--wash); }
+    code { font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace; font-size: .92em; overflow-wrap: anywhere; }
+    .meta { color: var(--muted); font-size: .9rem; }
+    @media (max-width: 600px) { main { padding-top: 22px; } nav ul { columns: 1; } h1 { font-size: 1.65rem; } }
+    @media print {
+      body { font-size: 10.5pt; color: #000; }
+      main { max-width: none; padding: 0; }
+      a { color: #000; text-decoration: none; }
+      nav { break-after: page; }
+      .table-scroll { overflow: visible; border: 0; }
+      table { min-width: 0; font-size: 8pt; }
+      th, td { padding: 4pt; }
+      h2, h3 { break-after: avoid; }
+      tr, .note { break-inside: avoid; }
+      a[href^="http"]::after { content: " (" attr(href) ")"; font-size: 8pt; overflow-wrap: anywhere; }
+    }
+  </style>
+</head>
+<body>
+<main>
+  <header>
+    <h1>Android 单次会话内存采集指南</h1>
+    <p class="lede">为一次可复核的应用运行收集多种内存证据。目标是覆盖与问题有关的数据源、保留各自口径和限制，并形成有时间与进程身份的证据清单；不要求第二次运行，也不把异构指标合并成一个总数。</p>
+    <p class="meta">独立 HTML 文档，可离线打开；建议在复现前确认设备、Android 版本、目标进程与可用采集权限。</p>
+  </header>
+
+  <nav aria-label="目录">
+    <strong>目录</strong>
+    <ul>
+      <li><a href="#summary">采集项目总览</a></li>
+      <li><a href="#principles">解释数据前的原则</a></li>
+      <li><a href="#details">各数据源说明</a></li>
+      <li><a href="#workflow">单次会话流程</a></li>
+      <li><a href="#manifest">证据清单与报告</a></li>
+      <li><a href="#aps">APS 当前能力与目标范围</a></li>
+      <li><a href="#references">官方参考</a></li>
+    </ul>
+  </nav>
+
+  <section id="summary">
+    <h2>采集项目总览</h2>
+    <p>表中建议按问题选取数据源，不必为每个应用都采集全部项目。“单次会话”指同一轮启动和复现内的采集，不代表所有采集都能同时进行。不同工具可能暂停进程或互相影响，应在清单中记录先后顺序。</p>
+    <div class="table-scroll" role="region" aria-label="12 类 Android 内存数据源横向表格" tabindex="0">
+      <table>
+        <thead><tr><th>来源</th><th>采集什么</th><th>方法</th><th>限制</th><th>优化线索</th></tr></thead>
+        <tbody>
+          <tr><td>Java / Kotlin HPROF</td><td>Java 堆中的对象、字段、引用、GC Root、类和数组</td><td>Android Studio Memory Profiler 或可调试进程的堆转储；保存原始 HPROF</td><td>可能触发 GC、暂停或显著改变时序；不是 Native/GPU 全量快照；对象 ID 仅限本快照</td><td>检查大量实例、增长集合、长引用链、静态持有和生命周期未释放对象</td></tr>
+          <tr><td>Native heapprofd</td><td>Native 堆采样分配的调用点、字节与采样观测</td><td>Perfetto 的 heapprofd 数据源；记录配置、进程身份、轨迹与符号</td><td>采样而非每次分配；默认不能回溯启动前已存在的分配；需平台/应用具备采集条件</td><td>按调用链定位高分配路径、重复分配和可减少的临时缓冲</td></tr>
+          <tr><td>Bitmap</td><td>可观测 Bitmap 内容、尺寸、配置或估算像素内存</td><td>Android Studio 图像视图、调试 API 或应用内诊断导出；保留采集覆盖信息</td><td>平台版本与工具能力相关；图片文件大小不等于解码内存；硬件 Bitmap 和共享资源口径不同</td><td>检查过大解码尺寸、重复缓存、生命周期、采样解码和复用策略</td></tr>
+          <tr><td>Graphics</td><td>进程图形相关内存指标，以及可用时的图层/缓冲提交证据</td><td><code>dumpsys meminfo</code>、Perfetto/系统图形轨迹；按设备支持记录</td><td>指标归属与系统版本相关；提交不是分配或 GPU 驻留证明；厂商驱动细节可能不可见</td><td>检查 Surface/缓冲生命周期、纹理尺寸、重复创建和峰值资源</td></tr>
+          <tr><td>ART</td><td>ART GC、分配采样、JIT/类加载等运行时事件</td><td>Perfetto 可用 ART 数据源，或 Android Studio 对应运行时视图</td><td>数据源依赖 Android/ART 版本与配置；分配轨迹是采样/观测证据，不是完整对象图</td><td>结合 GC 频率与分配热点寻找短命对象和不必要的临时分配</td></tr>
+          <tr><td>线程栈</td><td>线程列表、栈大小或线程栈转储</td><td><code>dumpsys meminfo</code> 分类、调试器线程视图或受控线程转储</td><td>线程数与栈保留量不等同于已驻留物理内存；转储表示采集时点</td><td>检查线程膨胀、线程池上限、长期空闲线程和阻塞生命周期</td></tr>
+          <tr><td>DirectBuffer</td><td>Java NIO 直接缓冲区对象及其关联的 Native 容量（可观测范围内）</td><td>HPROF 检查 DirectByteBuffer/清理器引用；结合运行时指标或应用计数</td><td>HPROF 的 Java wrapper 不保证覆盖全部 Native 分配；容量、已分配与驻留并非同义</td><td>检查缓冲区持有者、池大小、释放时机及重复复制</td></tr>
+          <tr><td>JNI / C++ 库</td><td>Native 堆分配、JNI 全局引用、模块與调用栈</td><td>heapprofd、Native 调试符号、必要時應用 instrumentation；JNI 引用可用代码審查或專用檢查</td><td>符号需匹配 build ID/ABI；采样遗漏小分配；系统/第三方库可能不可符号化</td><td>检查所有权配对、全局引用释放、缓存上限和跨 JNI 复制</td></tr>
+          <tr><td>SQLite</td><td>数据库连接、页缓存及进程内 SQLite 相关内存线索</td><td><code>dumpsys meminfo</code> 可用细项、SQLite 调试统计或应用日志</td><td>系统报告格式会变；数据库文件大小不是进程内存；细分不可用不代表为零</td><td>检查连接数量、缓存配置、游标关闭和重复数据库实例</td></tr>
+          <tr><td>媒体 / Camera</td><td>图像帧、解码器、Camera 与媒体缓冲区的应用/系统线索</td><td>应用侧资源计数、Perfetto/system trace、系统服务诊断；记录调用生命周期</td><td>常有跨进程或硬件缓冲；进程 PSS 归因可能共享；普通堆转储不覆盖这些资源</td><td>检查 Image/帧及时关闭、队列深度、分辨率、解码并发和相机重开</td></tr>
+          <tr><td>WebView 子进程</td><td>应用 WebView 与 renderer 等独立进程各自的内存指标</td><td>列出目标包相关进程，逐 PID 采集 <code>dumpsys meminfo</code>；保留进程名与身份</td><td>子进程可独立启停；总量不能简单与应用进程 PSS 相加而忽略共享页；权限受限</td><td>比较 renderer 数量、页面/站点隔离、缓存、导航后进程存活</td></tr>
+          <tr><td>文件 / 代码映射</td><td>代码、共享库、文件映射及其虚拟/驻留贡献</td><td><code>dumpsys meminfo -a</code>、<code>/proc/&lt;pid&gt;/smaps</code>（权限允许时）或 Perfetto</td><td>映射大小是虚拟地址范围；RSS 是驻留页，PSS 按共享页分摊；文件大小不等于 RAM</td><td>检查不必要映射、重复加载、匿名映射、映射生命周期与页面驻留变化</td></tr>
+        </tbody>
+      </table>
+    </div>
+  </section>
+
+  <section id="principles">
+    <h2>解释数据前的原则</h2>
+    <ul>
+      <li><strong>资源分类不等于互斥的 OS 记账。</strong> Bitmap、DirectBuffer、媒体帧可以由 Java 对象引用，却由 Native、图形服务或共享缓冲承载。分类用于归因和调查，不能把各工具的数字直接相加。</li>
+      <li><strong>PSS、RSS 与虚拟大小不是一回事。</strong> RSS 表示进程当前驻留的页，包含共享页的整份驻留计数；PSS 将共享页按映射进程分摊。虚拟映射大小表示地址空间范围，不表示已驻留 RAM。系统报告项还可能按版本采用不同归类。</li>
+      <li><strong>不可用不等于零。</strong> 权限不足、平台未提供、工具未采集、解析失败、覆盖不完整都应分别标注。只有明确观测到的数值 0 才写作零。</li>
+      <li><strong>一张快照不能证明泄漏。</strong> 快照能显示当时存活对象或资源线索；泄漏判断需要生命周期、重复观测或其他证据。即使单次会话中有基线与复现阶段，也应将单次对照作为调查线索，而非跨运行的修复证明。</li>
+      <li><strong>记录采集顺序和时间。</strong> HPROF 可能触发 GC、暂停或大幅扰动应用。先完成轻量基线观测，再执行会改变运行状态的采集；每项标注采集开始/结束、阶段和是否发生暂停。</li>
+      <li><strong>Native 符号必须匹配构建。</strong> 为每个 ABI 保存模块 build ID、APK/so 身份和符号来源。没有身份匹配时保留原始地址或模块名称，不把猜测的函数/源码行写成事实。</li>
+      <li><strong>把所有权证据与优化建议分开。</strong> 分配热点说明“在哪里分配”，不自动证明“谁应释放”。建议要有引用的观测依据，并标记为待验证假设。</li>
+    </ul>
+    <p class="note"><strong>安全边界：</strong>堆转储、线程栈、路径、SQL 和媒体元数据可能包含个人或业务数据。采集前限定测试数据与访问范围；分享前检查原始产物并使用受控存储。</p>
+  </section>
+
+  <section id="details">
+    <h2>各数据源说明</h2>
+    <h3 id="java">Java / Kotlin HPROF</h3>
+    <p>HPROF 适合回答“哪些 Java 堆对象在采集时仍存在、由谁引用”。使用 Android Studio Memory Profiler 的 Dump Java heap，或在可调试进程上通过合适的 Android 调试工具抓取。生产应用能否转储、转储是否包含完整细节，取决于平台、应用可调试状态、工具和权限；不要将对自有调试 APK 的步骤外推到任意商店应用。</p>
+    <p>保存原始文件、设备/API、包名与进程身份、采集时刻、工具版本和转换记录。堆转储通常会造成明显暂停，并可能因转储准备或 GC 改变对象状态。分析时从类计数和 shallow/retained size 入手，再检查实例引用路径和 GC Root；retained size 是图分析结果，不是进程 PSS。单个 HPROF 内对象 ID 不能用于跨快照身份匹配。</p>
+
+    <h3 id="native">Native heapprofd</h3>
+    <p>heapprofd 通过 Perfetto 采样观测 Native 堆分配调用点。设备/API、构建类型、目标进程和采集配置影响是否可用；遵循 Android 官方 Perfetto 指南与设备授权，不假设所有量产设备都允许同一种配置。保存 trace、配置、采样间隔/频率、丢失状态、UPID/PID、进程启动身份、ABI 和映射信息。</p>
+    <p>采样结果不是每次 malloc 的完整清单。录制开始前已存在的分配通常不能据此还原其历史调用点；快照观测时间也不等于每次分配的精确发生时间。正分配量、净变化和存活堆不可互换。符号化前核对 ELF build ID 和真实进程 ABI；没有精确匹配时保留未符号化帧。</p>
+
+    <h3 id="bitmap">Bitmap</h3>
+    <p>Bitmap 的对象计数、像素内存估算、Native backing 与图形上传可能分别出现在不同来源。Android 8.0（API 26）起，Bitmap 像素数据主要在 Native 堆分配，但 Java Bitmap 对象仍在 Java 堆中；因此旧版与新版的分类方式会不同。Hardware Bitmap、共享图像和平台工具视图也可能不等同于可直接读取的 Java 像素字节。</p>
+    <p>记录宽高、像素格式/配置（若来源提供）、估算公式、去重方法和覆盖范围。压缩 PNG/JPEG 文件大小不是解码后内存；相同尺寸不等于相同内容。优化可检查按目标尺寸解码、缓存上限、复用与生命周期，但必须确认显示质量和硬件路径。</p>
+
+    <h3 id="graphics">Graphics 与图形缓冲</h3>
+    <p><code>dumpsys meminfo</code> 可能报告 Graphics、EGL 或其他系统相关项，具体字段随 Android 版本、设备和驱动变化。Perfetto 图形轨迹或 Winscope 数据源可在平台支持时提供 Layer/Transaction 等生命周期线索。录制到某次图形提交，只证明观察到提交事件，不证明相应资源大小、分配归属、GPU 驻留或释放完成。</p>
+    <p>区分应用进程统计、Surface/GraphicBuffer 生命周期、图形驱动及 GPU 指标。优先记录 Surface 创建/销毁、Layer 所有者与 UID、缓冲尺寸/格式（可得时）及时间窗。关注峰值、层级数量、重复资源和冷却后状态；不要仅凭单次高 Graphics 值判定泄漏。</p>
+
+    <h3 id="art">ART Runtime</h3>
+    <p>ART 相关观测包括 GC 活动、分配采样、JIT 编译和类加载等。Perfetto 的 ART 数据源和 Android Studio 能力随平台版本、设备配置与应用构建而变；先确认实际 trace 中存在目标事件，并记录缺失或丢失。ART 事件、Native heapprofd、Java HPROF 各有不同语义，不能视作同一对象集合。</p>
+    <p>把 GC 时间、分配观测、线程调度和实际帧事件置于同一时钟域后再比较。时间重合只能形成相关线索，不能单独证明因果。优化时验证分配热点、GC 次数/耗时以及用户可见帧表现，而非只追求较低分配数字。</p>
+
+    <h3 id="threads">线程栈</h3>
+    <p>线程数量、栈预留空间、映射范围和实际驻留页是不同指标。系统 meminfo 或调试器可能给出部分线程/栈信息，线程转储则展示采集时的线程状态和调用栈；并非所有应用都能在所有版本上读取其他进程的线程细节。记录工具、权限、采集时刻和线程覆盖。</p>
+    <p>过多线程可能增大地址空间与调度成本，但不能将栈虚拟大小直接称作物理内存。查看线程池是否无界、线程是否长期空闲、阻塞是否与资源生命周期相关；避免只因线程数较大便建议减少线程。</p>
+
+    <h3 id="direct">DirectBuffer</h3>
+    <p>直接缓冲区的 Java wrapper 和其 Native 存储是两个关联但不同的观测面。HPROF 可显示 DirectByteBuffer 对象及可见引用关系，但未必能完整显示 Native backing、分配器开销或已释放状态。不同 Android/Java 实现的清理时机也不同。</p>
+    <p>将 wrapper 容量、应用自有缓冲计数、Native 采样和进程记账分别列出。检查池化策略是否有上限、缓冲区是否长时间被引用、是否发生多份复制；不要把 HPROF 中 wrapper 数量乘以容量后当作 RSS。</p>
+
+    <h3 id="jni">JNI 与 C++ 库</h3>
+    <p>Native 分配可通过 heapprofd 看到采样调用路径；JNI 持有关系则需要检查全局/弱全局引用的创建与释放，必要时在自有调试构建增加受控计数或断言。ART/Java 堆图通常不会给出所有 Native 所有权边。生产构建的符号、系统权限和采样条件各有限制。</p>
+    <p>保留 APK、各 ABI 的 ELF 与 build ID、未剥离符号及构建来源。把未解析帧、采样误差和丢失单独记录。优化建议优先指向可核验的分配点和拥有者；对释放责任没有证据时，写“需验证所有权”而不是“泄漏”。</p>
+
+    <h3 id="sqlite">SQLite</h3>
+    <p>SQLite 页面缓存、连接对象和数据库文件大小不是同一指标。系统 meminfo 在部分版本/设备可能提供 SQLite 或数据库相关细项；应用也可通过 SQLite API 或调试日志记录连接、缓存配置与游标生命周期。字段缺失可能是系统未暴露，不代表零占用。</p>
+    <p>记录数据库连接数、缓存配置、活跃游标、数据库标识（避免泄露敏感路径）及采集来源。检查重复连接、未关闭游标和不合理缓存；不要以数据库文件尺寸作为进程 RAM。</p>
+
+    <h3 id="media">媒体与 Camera</h3>
+    <p>Camera、解码器、ImageReader、音视频帧及硬件缓冲常跨进程或由系统服务持有。应用进程 PSS 可能只分摊共享页，也可能看不到某些硬件资源的完整成本。使用自有应用的资源计数、Perfetto 系统轨迹及平台提供的服务诊断互相印证；权限与数据源因版本、厂商而异。</p>
+    <p>按时间记录 camera/session、ImageReader 队列、帧尺寸/格式、解码器和关闭事件。调查资源未及时关闭、队列过深、并发解码、分辨率过高或重复打开；不要将媒体文件大小或帧数直接换算成驻留内存。</p>
+
+    <h3 id="webview">WebView 子进程</h3>
+    <p>现代 WebView renderer 可在独立进程运行，进程数量和命名受 WebView 实现、站点隔离、系统版本与运行时负载影响。通过有权限的系统进程列表和逐 PID meminfo 采集，保存完整进程名、PID、UID、启动身份与时刻。进程可能在两次采样之间退出或重启。</p>
+    <p>逐进程列示原始 PSS/RSS 后再说明统计范围。跨进程共享页会影响 PSS 分摊，汇总不同进程时应注明口径。查看 renderer 数、页面生命周期、缓存与导航后残留；不要把已退出进程的历史数据当作当前占用。</p>
+
+    <h3 id="mappings">文件与代码映射</h3>
+    <p>内存映射包括 APK/DEX/so 文件映射、匿名区域及其他共享映射。<code>dumpsys meminfo -a</code> 和具备权限时的 <code>/proc/&lt;pid&gt;/smaps</code> 可以提供不同粒度的摘要；受限设备可能不允许读取 proc 明细。虚拟映射大小只是地址空间范围；RSS 计驻留页，PSS 对共享驻留页分摊，文件长度也不代表物理驻留。</p>
+    <p>保存采集权限与原始输出，记录映射路径脱敏情况、设备版本、PID 和时间。比较匿名/文件映射、共享比例与驻留变化，检查重复加载和不必要映射；避免将完整虚拟大小当作应用可释放 RAM。</p>
+  </section>
+
+  <section id="workflow">
+    <h2>单次会话流程</h2>
+    <ol>
+      <li><strong>定义问题和范围。</strong>写明目标包、设备/API、用户操作、可观测症状、目标进程及会话开始条件。确认使用测试数据并取得必要授权。</li>
+      <li><strong>盘点可采能力。</strong>确认可调试状态、ADB/Perfetto 权限、可用系统数据源、符号和构建文件。把不可用项目标记为 unavailable，并写原因；不要预先填零。</li>
+      <li><strong>记录轻量基线。</strong>记录 PID/进程名/UID、进程启动身份、系统版本、时钟、设备状态和 meminfo。若需 WebView 子进程，先列出进程集合及采集范围。</li>
+      <li><strong>按问题采集连续证据。</strong>复现同一场景并记录阶段标记。先做较低扰动的系统采样/轨迹，再做 HPROF 等可能暂停或触发 GC 的采集；一旦采集改变场景，明确标注，不能假定严格同时。</li>
+      <li><strong>保留原始产物。</strong>保存 HPROF、Perfetto trace、meminfo、应用侧计数、符号文件身份和工具配置。为每个文件生成校验摘要；不要只保留截图或汇总数字。</li>
+      <li><strong>复核覆盖与身份。</strong>确认每项数据对应哪个 PID/UPID、时间范围、API、ABI、build ID 和配置；核对丢失、截断、权限错误、解析错误及共享资源边界。</li>
+      <li><strong>形成有限结论。</strong>逐项引用观测事实、限制和可信度。把可能的优化写成待验证建议；单次运行不能提供独立复测或修复前后效果证明。</li>
+    </ol>
+    <p class="note">若 HPROF 导致明显停顿或状态变化，把它作为单独采集阶段。后续数据只能描述转储之后的运行，不能伪装成转储前的同步快照。</p>
+  </section>
+
+  <section id="manifest">
+    <h2>证据清单与报告</h2>
+    <p>每次会话建议附一个 manifest（JSON、CSV 或表格均可），至少包含以下字段。为每个数据源单独记录状态，避免总报告中的“已完成”掩盖部分覆盖。</p>
+    <ul>
+      <li><strong>会话身份：</strong>会话 ID、负责人、用途、开始/结束时间、设备型号/序列号（分享版可脱敏）、Android/API、ABI、包名、版本、签名或构建身份。</li>
+      <li><strong>进程身份：</strong>进程名、PID、UID、进程启动时刻/身份标记；Perfetto UPID；子进程清单及其加入/退出时间。</li>
+      <li><strong>采集项：</strong>来源、工具/版本、实际配置、授权/权限、开始与结束时间、场景阶段、是否扰动进程、时钟域。</li>
+      <li><strong>覆盖状态：</strong><code>collected</code>、<code>partial</code>、<code>unavailable</code>、<code>failed</code> 之一；原因、丢失/截断/采样限制、解析器和转换步骤。</li>
+      <li><strong>产物身份：</strong>相对路径、格式、字节数、SHA-256；HPROF 转换前后分别记录；trace 配置和符号文件/模块 build ID 单独列出。</li>
+      <li><strong>指标口径：</strong>原始字段名、单位、PSS/RSS/虚拟大小等语义、共享页处理、来源与估算方法。不要仅保存换算后的值。</li>
+      <li><strong>结论链接：</strong>每条发现引用产物、时间范围和具体观测；区分事实、解释、猜测和待验证优化建议。</li>
+    </ul>
+    <h3>报告建议结构</h3>
+    <ol>
+      <li>摘要：问题、目标进程、会话时间和最重要但有限的观测。</li>
+      <li>环境与身份：设备/API、应用构建、进程/UPID、符号身份。</li>
+      <li>采集时间线：阶段、来源、扰动、并行/顺序关系和事件缺失。</li>
+      <li>证据表：来源、指标语义、数值/单位、覆盖状态、产物摘要。</li>
+      <li>逐项分析：Java、Native、Graphics 等分别呈现，不把重叠分类相加。</li>
+      <li>限制与未观测项：权限、平台缺项、采样误差、丢失、解析失败和非同时观测。</li>
+      <li>建议与验证：建议依据、所有权假设、预期指标及后续独立复测方案。</li>
+    </ol>
+  </section>
+
+  <section id="aps">
+    <h2>APS 当前能力与目标范围</h2>
+    <p>本节区分仓库文档描述的现有能力与本指南提出的完整采集目标。本指南是操作建议，不表示 APS 已实现一个统一、自动化的全资源采集器，也不表示下列目标均经过真机验收。</p>
+    <ul>
+      <li><strong>已有工作流：</strong>Memory Profiler 文档记载 HPROF 抓取/导入、分析及快照比较；实时 meminfo 对比；单设备诊断会话的基线、复现、退出冷却记录；以及独立的 Native/ART Perfetto 分配轨迹页面。</li>
+      <li><strong>条件能力：</strong>Native/ART 依赖设备数据源、Perfetto 与符号证据。Bitmap 发现/对比能力有设备和版本条件；文档描述的 Bitmap dump 比较仅在支持的 Android 版本/API（例如 API 35+ 对应路径）及可验证身份、覆盖条件下使用。应以当前 UI 的实际状态和采集产物为准。</li>
+      <li><strong>Graphics 边界：</strong>现有图形轨迹工作流可观察部分 Layer、Transaction 与已记录的 GraphicBuffer 提交证据；提交不等于分配、释放或 GPU 驻留。Graphics meminfo 也不能替代完整图形资源盘点。</li>
+      <li><strong>仍需外部或应用侧证据：</strong>DirectBuffer、JNI 所有权、SQLite 细节、媒体/Camera 硬件缓冲、线程栈和完整文件映射不是 APS 当前统一采集且互相可关联的资源清单。可在权限允许时结合系统工具、Perfetto 或自有应用埋点，保留来源与限制。</li>
+      <li><strong>验收状态：</strong>项目文档仍列有真实设备 Native/ART/Bitmap 完整往返及其他覆盖/开销验收项。不要仅凭 UI 有入口或离线解析成功，宣称所有设备和 Android 版本均支持端到端采集。</li>
+    </ul>
+    <p>详见项目内的 <a href="memory-profiler.md">Memory Profiler 功能说明</a> 与仓库根目录 <a href="../../CONTEXT.md">CONTEXT.md</a>。这些链接用于解释当前产品状态；本 HTML 本身可单独打开，不依赖它们才能阅读。</p>
+  </section>
+
+  <section id="references">
+    <h2>官方参考</h2>
+    <p>以下文档用于核对平台概念和工具用法。其内容可能随 Android/Perfetto 版本更新；具体字段、权限与可用性以目标设备实际观测为准。</p>
+    <ul>
+      <li><a href="https://developer.android.com/topic/performance/memory-overview">Android Developers: Memory overview</a></li>
+      <li><a href="https://developer.android.com/topic/performance/memory-management">Android Developers: Manage your app's memory</a></li>
+      <li><a href="https://developer.android.com/tools/dumpsys">Android Developers: dumpsys</a></li>
+      <li><a href="https://developer.android.com/studio/profile/memory-profiler">Android Developers: Inspect your app's memory usage with Memory Profiler</a></li>
+      <li><a href="https://perfetto.dev/docs/data-sources/native-heap-profiler">Perfetto: Native heap profiler</a></li>
+      <li><a href="https://perfetto.dev/docs/data-sources/atrace">Perfetto: Atrace data source</a></li>
+    </ul>
+    <p class="meta">外部链接需要网络。本文不声称这些链接对任意设备授予采集权限，也不把官方工具的可用性外推到所有 Android 版本。</p>
+  </section>
+</main>
+</body>
+</html>

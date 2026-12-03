@@ -1,1 +1,5 @@
-{"memory_diagnosis_title": "Diagnosis Session"}
+{
+  "memory_diagnosis_title": "Diagnosis Session",
+  "memory_comprehensive_title": "Comprehensive Memory Capture",
+  "memory_comprehensive_empty": "No comprehensive session captured"
+}

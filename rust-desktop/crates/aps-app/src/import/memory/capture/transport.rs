@@ -27,6 +27,7 @@ use std::{
 };
 
 pub(in crate::import::memory) mod diagnosis;
+pub(in crate::import::memory) mod comprehensive;
 pub(in crate::import::memory) mod live_agent;
 mod trace;
 pub(in crate::import::memory) use trace::{CapturedTrace, capture_impact_trace, capture_trace};
@@ -197,7 +198,7 @@ trait HeapExecutor {
     ) -> Result<ProcessOutput, ProcessError>;
 }
 
-struct AndroidExecutor {
+pub(in crate::import::memory) struct AndroidExecutor {
     client: AdbClient,
 }
 

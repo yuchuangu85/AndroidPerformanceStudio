@@ -28,6 +28,7 @@ pub(crate) enum MemoryViewMode {
     LeakAnalysis,
     LiveCompare,
     Diagnosis,
+    Comprehensive,
     History,
 }
 
@@ -47,6 +48,7 @@ impl MemoryViewMode {
             Self::LeakAnalysis => TextKey::MemoryAppMemoryLeaksView,
             Self::LiveCompare => TextKey::MemoryCompareView,
             Self::Diagnosis => TextKey::MemoryDiagnosisTitle,
+            Self::Comprehensive => TextKey::MemoryComprehensiveTitle,
             Self::History => TextKey::MemoryHistoryTitle,
         }
     }
@@ -57,6 +59,7 @@ impl MemoryViewMode {
 pub(super) enum MemoryTask {
     LiveCompare,
     Diagnosis,
+    Comprehensive,
     HeapInvestigation,
     Allocations,
     Images,
@@ -64,11 +67,12 @@ pub(super) enum MemoryTask {
 }
 
 impl MemoryTask {
-    pub(super) const ALL: [Self; 6] = [
+    pub(super) const ALL: [Self; 7] = [
         Self::HeapInvestigation,
         Self::Allocations,
         Self::Images,
         Self::Diagnosis,
+        Self::Comprehensive,
         Self::LiveCompare,
         Self::Production,
     ];
@@ -77,6 +81,7 @@ impl MemoryTask {
         match mode {
             MemoryViewMode::LiveCompare => Self::LiveCompare,
             MemoryViewMode::Diagnosis => Self::Diagnosis,
+            MemoryViewMode::Comprehensive => Self::Comprehensive,
             MemoryViewMode::Dashboard
             | MemoryViewMode::Classes
             | MemoryViewMode::Dominators
@@ -92,6 +97,7 @@ impl MemoryTask {
         match self {
             Self::LiveCompare => TextKey::MemoryCompareView,
             Self::Diagnosis => TextKey::MemoryTaskDiagnosis,
+            Self::Comprehensive => TextKey::MemoryComprehensiveTitle,
             Self::HeapInvestigation => TextKey::MemoryTaskHeapInvestigation,
             Self::Allocations => TextKey::MemoryTaskAllocations,
             Self::Images => TextKey::MemoryTaskImages,
@@ -104,6 +110,7 @@ impl MemoryTask {
         match self {
             Self::LiveCompare => &[LiveCompare],
             Self::Diagnosis => &[Diagnosis],
+            Self::Comprehensive => &[Comprehensive],
             Self::HeapInvestigation => &[Dashboard, Classes, Dominators, Diff, LeakAnalysis],
             Self::Allocations => &[NativeHeap, SampledArt],
             Self::Images => &[BitmapDump],
@@ -850,6 +857,7 @@ mod tests {
                 MemoryTask::Allocations,
                 MemoryTask::Images,
                 MemoryTask::Diagnosis,
+                MemoryTask::Comprehensive,
                 MemoryTask::LiveCompare,
                 MemoryTask::Production,
             ]
@@ -870,6 +878,7 @@ mod tests {
             LeakAnalysis,
             LiveCompare,
             Diagnosis,
+            Comprehensive,
             History,
         ];
         let views: Vec<_> = MemoryTask::ALL

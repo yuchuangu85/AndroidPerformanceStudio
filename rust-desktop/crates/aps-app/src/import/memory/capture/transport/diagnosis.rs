@@ -34,6 +34,25 @@ impl DiagnosisProbe {
         })
     }
 
+    pub(in crate::import::memory) fn executor(&self) -> &AndroidExecutor {
+        &self.executor
+    }
+
+    pub(in crate::import::memory) fn executable(&self) -> &Path {
+        &self.executable
+    }
+
+    pub(in crate::import::memory) fn target(&self) -> &HeapCaptureTarget {
+        &self.target
+    }
+
+    pub(in crate::import::memory) fn verify(
+        &self,
+        cancel: &CancellationToken,
+    ) -> Result<(), String> {
+        self.check(cancel)
+    }
+
     pub(in crate::import::memory) fn process(&self) -> DiagnosisProcess {
         DiagnosisProcess {
             serial: self.target.serial.clone(),

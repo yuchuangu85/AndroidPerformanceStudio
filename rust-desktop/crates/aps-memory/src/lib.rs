@@ -16,6 +16,7 @@ use std::time::{Duration, Instant};
 
 pub mod bitmap;
 pub mod comparison;
+pub mod comprehensive;
 pub mod diagnosis;
 pub mod history;
 pub mod live_agent;

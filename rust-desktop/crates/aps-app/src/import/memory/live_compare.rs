@@ -1,6 +1,6 @@
 //! One bounded, independent ADB sampling loop per selected Android device.
 mod axis;
-mod meminfo;
+pub(super) mod meminfo;
 mod report;
 mod view;
 

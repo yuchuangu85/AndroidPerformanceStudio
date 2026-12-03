@@ -1428,6 +1428,11 @@ impl Studio {
             if let Some(destination) = debug_route_destination(&route) {
                 (studio.destination, studio.settings_page) =
                     resolve_capture_route(destination, studio.settings_page);
+                if destination == Destination::Memory {
+                    if let Some(memory) = studio.imports.get(&Destination::Memory) {
+                        memory.update(cx, |memory, cx| memory.memory_debug_seed(cx));
+                    }
+                }
             }
         }
         #[cfg(debug_assertions)]
