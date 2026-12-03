@@ -13,7 +13,7 @@ use super::state::{InspectorTab, MemoryTable};
 use super::{ImportWorkspace, MEMORY_ARRAY_PAGE, widgets};
 use crate::studio::{self, StudioColors};
 use aps_memory::{HeapValueKind, InstanceDetail, InstanceField, MemorySnapshot};
-use aps_ui_foundation::{Language, TextKey, typography};
+use aps_ui_foundation::{Language, TextKey};
 use gpui_kit::{
     component::scroll::{ScrollableElement, Scrollbar, ScrollbarAxis},
     prelude::*,
@@ -125,12 +125,8 @@ fn sort_reference_fields(fields: &mut [(usize, &InstanceField)]) {
     });
 }
 
-/// Compose inspector title/row strip height.
-const TITLE_HEIGHT: f32 = 28.;
 /// Compose inspector tab strip height.
 const TAB_HEIGHT: f32 = 28.;
-/// Compose inspector header height (CLASSIFIER_HEADER_HEIGHT).
-const TABLE_HEADER_HEIGHT: f32 = widgets::TABLE_HEADER_HEIGHT;
 /// Compose inspector body row height (body-compact line + 4 dp).
 const TABLE_ROW_HEIGHT: f32 = widgets::TABLE_ROW_HEIGHT;
 /// Compose ViewerTypography.bodyCompact font size.
@@ -461,7 +457,7 @@ impl ImportWorkspace {
         panel = panel.child(
             div()
                 .id("memory-inspector-title")
-                .h(px(TITLE_HEIGHT))
+                .h(px(widgets::PANE_TITLE_HEIGHT))
                 .flex_shrink_0()
                 .flex()
                 .items_center()
@@ -471,7 +467,7 @@ impl ImportWorkspace {
                         .id("memory-inspector-title-text")
                         .flex_1()
                         .min_w_0()
-                        .text_size(px(typography::SUPPORTING))
+                        .text_size(px(TABLE_FONT))
                         .line_height(px(TABLE_LINE))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(colors.text)
@@ -776,7 +772,7 @@ fn inspector_table(
     let (sort_column, sort_ascending) = sort;
     let mut header = div()
         .id("memory-inspector-columns")
-        .h(px(TABLE_HEADER_HEIGHT))
+        .h(px(widgets::TABLE_HEADER_HEIGHT))
         .flex_shrink_0()
         .w_full()
         .flex()
@@ -814,7 +810,6 @@ fn inspector_table(
                 widths[column_index],
                 cx,
             )
-            .text_size(px(typography::SUPPORTING))
             .id(("memory-inspector-header", sort_column as usize))
             .cursor_pointer()
             .on_click(move |_, _, cx| {
@@ -894,7 +889,7 @@ fn inspector_table(
         .child(
             div()
                 .absolute()
-                .top(px(TABLE_HEADER_HEIGHT))
+                .top(px(widgets::TABLE_HEADER_HEIGHT))
                 .right_0()
                 .bottom(px(0.))
                 .left_0()
@@ -1180,14 +1175,14 @@ fn inspector_placeholder(language: Language, colors: &StudioColors, loading: boo
         .flex_col()
         .child(
             div()
-                .h(px(TITLE_HEIGHT))
+                .h(px(widgets::PANE_TITLE_HEIGHT))
                 .flex_shrink_0()
                 .flex()
                 .items_center()
                 .pl(px(4.))
                 .child(
                     div()
-                        .text_size(px(typography::SUPPORTING))
+                        .text_size(px(TABLE_FONT))
                         .line_height(px(TABLE_LINE))
                         .font_weight(FontWeight::SEMIBOLD)
                         .text_color(colors.text)

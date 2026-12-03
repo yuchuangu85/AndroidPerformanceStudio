@@ -59,10 +59,9 @@ fn supporting_line(text: impl Into<SharedString>, colors: &StudioColors) -> Div 
         .child(crate::studio::selectable(text.into()))
 }
 
-/// Compose page header: 13 px semibold title, 11 px subtitle and the disabled
-/// capture/import/export actions.
-fn page_title(
-    title: impl Into<SharedString>,
+/// Page actions row: keep the evidence boundary and actions without repeating
+/// the view name already shown in the navigation bar.
+fn page_actions(
     subtitle: impl Into<SharedString>,
     actions: Vec<Button>,
     colors: &StudioColors,
@@ -72,7 +71,6 @@ fn page_title(
         .flex()
         .items_center()
         .gap(px(8.))
-        .child(studio::section_title(title, colors))
         .child(
             div().flex_1().min_w_0().child(
                 studio::supporting(subtitle, colors)
@@ -109,8 +107,7 @@ impl ImportWorkspace {
 
         // The findings state shares the bitmap page's capture slot: one button
         // that starts a dump and becomes the cancel action while it runs.
-        let title = page_title(
-            language.text(TextKey::MemoryAppBitmapDumpView),
+        let actions = page_actions(
             language.text(TextKey::MemoryPageBitmapDumpNoSession),
             vec![self.capture_action(super::advanced::AdvancedMemoryKind::Bitmap, colors, cx)],
             colors,
@@ -165,7 +162,7 @@ impl ImportWorkspace {
 
         let mut root = studio::page_fill(colors)
             .id("memory-bitmaps-page")
-            .child(title)
+            .child(actions)
             .child(summary);
         if rows.is_empty() {
             root = root.child(

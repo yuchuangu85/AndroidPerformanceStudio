@@ -10,7 +10,7 @@ use aps_memory::diagnosis::{
     MAX_SESSION_MS, MetricComparison, automation,
 };
 use aps_platform::CancellationToken;
-use aps_ui_foundation::{Language, TextKey};
+use aps_ui_foundation::Language;
 use gpui_kit::component::scroll::ScrollableElement;
 use gpui_kit::{
     component::input::{Input, InputState},
@@ -972,7 +972,6 @@ impl ImportWorkspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let lang = self.language;
-        let title = lang.text(TextKey::MemoryDiagnosisTitle);
         let l = |en: &'static str, zh: &'static str| bilingual(lang, en, zh);
         let input = self
             .memory_diagnosis
@@ -1045,7 +1044,6 @@ impl ImportWorkspace {
             });
         let mut page = studio::page_fill(colors).id("memory-diagnosis-page")
             .overflow_y_scrollbar()
-            .child(studio::section_title(title, colors))
             .child(studio::supporting(target, colors))
             .child(studio::supporting(l("Record baseline → reproduction → cooldown. Heap capture is manual and can disturb the app. Saved artifacts stay on this machine.",
                 "按基线 → 复现 → 退出冷却记录。堆转储需手动触发，可能影响应用。会话证据仅保存在本机。"), colors))

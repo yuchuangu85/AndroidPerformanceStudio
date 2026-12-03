@@ -96,9 +96,13 @@ impl ImportWorkspace {
         root = root
             .child(self.render_memory_toolbar(window, &colors, cx))
             .child(studio::divider(&colors));
-        if !matches!(
+        if matches!(
             self.memory_state.view_mode,
-            MemoryViewMode::LiveCompare | MemoryViewMode::Diagnosis | MemoryViewMode::History
+            MemoryViewMode::Dashboard
+                | MemoryViewMode::Classes
+                | MemoryViewMode::Dominators
+                | MemoryViewMode::Diff
+                | MemoryViewMode::LeakAnalysis
         ) {
             root = root
                 .child(self.render_memory_snapshot_tabs(&colors, cx))

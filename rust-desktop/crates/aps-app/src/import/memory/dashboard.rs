@@ -286,10 +286,6 @@ impl ImportWorkspace {
             .flex()
             .flex_col()
             .gap(px(4.))
-            .child(studio::section_title(
-                language.text(TextKey::MemoryPageOverview),
-                colors,
-            ))
             .child(
                 div()
                     .id("memory-overview-metrics")

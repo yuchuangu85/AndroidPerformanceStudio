@@ -259,7 +259,6 @@ impl ImportWorkspace {
             (None, None) => l("Disconnected", "未连接"),
         };
         let mut pane = studio::card(colors)
-            .child(studio::section_title(l("Live LeakCanary Agent", "实时 LeakCanary Agent"), colors))
             .child(studio::supporting(l(
                 "Connect to a test APK with the Agent already enabled. APS reads status only; it does not inject, start the app, or request a heap dump.",
                 "仅连接已启用 Agent 的测试 APK。APS 只读取状态，不注入、不启动应用，也不请求抓堆。",

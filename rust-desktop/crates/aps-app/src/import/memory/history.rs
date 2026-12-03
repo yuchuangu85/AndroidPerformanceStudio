@@ -3,7 +3,7 @@ use super::ImportWorkspace;
 use super::widgets::toolbar_button;
 use crate::studio::{self, StudioColors};
 use aps_memory::history::{ExitHistory, HistoryData, HistoryReport, PlayHistory, load_history};
-use aps_ui_foundation::{Language, TextKey};
+use aps_ui_foundation::Language;
 use gpui_kit::component::input::{Input, InputEvent, InputState};
 use gpui_kit::{prelude::*, *};
 use std::{fs::File, io::Read, path::Path, sync::Arc};
@@ -160,7 +160,6 @@ impl ImportWorkspace {
         let key = filter.read(cx).value().trim().to_ascii_lowercase();
         let scope = state.scope;
         let mut header = studio::card(colors)
-            .child(studio::section_title(language.text(TextKey::MemoryHistoryTitle), colors))
             .child(studio::supporting(l(
                 "Import locally. Play trends locate cohorts; app exits are separate observations. Neither is a heap graph or a source location.",
                 "仅在本地导入。Play 趋势用于缩小复现范围，应用退出是独立观测；二者都不提供对象图或源码位置。",

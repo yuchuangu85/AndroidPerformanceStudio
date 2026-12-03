@@ -1,0 +1,11 @@
+{
+  "memory_task_diagnosis": "场景诊断",
+  "memory_task_heap_investigation": "堆对象调查",
+  "memory_task_allocations": "分配溯源",
+  "memory_task_images": "图像排查",
+  "memory_task_production": "线上排查",
+  "memory_evidence_java_heap": "Java 堆快照",
+  "memory_evidence_native_samples": "Native 分配采样",
+  "memory_evidence_art_samples": "ART 分配采样",
+  "memory_snapshot_comparison": "堆快照对比"
+}

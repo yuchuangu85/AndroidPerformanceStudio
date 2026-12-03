@@ -47,13 +47,6 @@ impl AdvancedMemoryKind {
             HeapProfileKind::Native
         }
     }
-    fn title(self) -> TextKey {
-        match self {
-            Self::Native => TextKey::MemoryAppNativeHeapView,
-            Self::Art => TextKey::MemoryAppSampledArtView,
-            Self::Bitmap => TextKey::MemoryAppBitmapDumpView,
-        }
-    }
     /// Label of this kind's capture action while it is idle.
     fn capture_label(self) -> TextKey {
         match self {
@@ -223,10 +216,6 @@ impl ImportWorkspace {
         };
         timing.and_then(|timing| timing.text(self.language))
     }
-    pub(super) fn advanced_memory_ready(&self) -> bool {
-        self.advanced_memory_ready_for(AdvancedMemoryKind::Art)
-    }
-
     fn advanced_memory_ready_for(&self, kind: AdvancedMemoryKind) -> bool {
         self.kind == Destination::Memory
             && (!self.diagnosis_is_active()
@@ -776,7 +765,6 @@ impl ImportWorkspace {
         let data = self.memory_advanced.heap(kind).cloned();
         let mut page = studio::page_fill(colors)
             .id("memory-advanced-heap")
-            .child(studio::section_title(language.text(kind.title()), colors))
             .child(self.advanced_actions(kind, colors, cx))
             .child(studio::supporting(
                 language.text(if kind == AdvancedMemoryKind::Art {
@@ -960,28 +948,11 @@ impl ImportWorkspace {
                 )
                 .on_click(cx.listener(move |this, _, _, cx| this.export_advanced_memory(kind, cx))),
             );
-        if matches!(
-            kind,
-            AdvancedMemoryKind::Bitmap | AdvancedMemoryKind::Native
-        ) {
-            let row = row.child(self.capture_action(kind, colors, cx));
-            if kind == AdvancedMemoryKind::Native {
-                return row.child(self.perfetto_action(colors, cx));
-            }
-            return row;
+        let row = row.child(self.capture_action(kind, colors, cx));
+        if kind == AdvancedMemoryKind::Native {
+            return row.child(self.perfetto_action(colors, cx));
         }
-        row.when(self.busy, |row| {
-            row.child(
-                toolbar_button(
-                    "advanced-memory-cancel",
-                    self.language.text(TextKey::ImportCancelOperation),
-                    true,
-                    false,
-                    colors,
-                )
-                .on_click(cx.listener(|this, _, _, cx| this.cancel_work(cx))),
-            )
-        })
+        row
     }
     pub(super) fn render_bitmap_dump(
         &mut self,
@@ -990,10 +961,6 @@ impl ImportWorkspace {
     ) -> AnyElement {
         let mut page = studio::page_fill(colors)
             .id("memory-bitmap-image-dump")
-            .child(studio::section_title(
-                self.language.text(TextKey::MemoryAppBitmapDumpView),
-                colors,
-            ))
             .child(self.advanced_actions(AdvancedMemoryKind::Bitmap, colors, cx))
             .child(studio::supporting(
                 self.language.text(TextKey::MemoryLiveBitmapBoundary),
@@ -1616,12 +1583,12 @@ mod bitmap_grid_tests {
     }
 
     #[::core::prelude::v1::test]
-    fn bitmap_and_native_capture_is_one_slot_after_export_that_becomes_cancel() {
-        // The bitmap and native heap pages own capture; the toolbar keeps ART.
+    fn all_evidence_pages_own_one_capture_slot_after_export_that_becomes_cancel() {
+        // Recording is contextual to each evidence page, never task navigation.
         let toolbar = include_str!("toolbar.rs");
         assert!(!toolbar.contains("\"memory-dump-bitmaps\""));
         assert!(!toolbar.contains("\"memory-capture-native-heap\""));
-        assert!(toolbar.contains("\"memory-record-art-samples\""));
+        assert!(!toolbar.contains("\"memory-record-art-samples\""));
         let advanced = runtime_source(include_str!("advanced.rs"));
         let action = advanced
             .split("fn capture_action(")
@@ -1646,11 +1613,11 @@ mod bitmap_grid_tests {
         for label in [
             "Self::Native => TextKey::MemoryPageCaptureNativeHeap",
             "Self::Bitmap => TextKey::MemoryPageDumpBitmaps",
+            "Self::Art => TextKey::MemoryAppRecordSampledArt",
         ] {
             assert!(advanced.contains(label), "Missing capture label: {label}");
         }
-        // Import and export come first, then the capture slot; those two kinds
-        // return before the generic cancel button is appended.
+        // Import and export come first, then one capture/cancel slot for all kinds.
         let actions = advanced
             .split("fn advanced_actions(")
             .nth(1)
@@ -1662,13 +1629,19 @@ mod bitmap_grid_tests {
             actions.find("\"advanced-memory-import\"").unwrap()
                 < actions.find("\"advanced-memory-export\"").unwrap()
         );
-        let own_capture = actions
-            .split("AdvancedMemoryKind::Bitmap | AdvancedMemoryKind::Native")
-            .nth(1)
-            .unwrap();
-        assert!(own_capture.trim_start().starts_with(
-            ") {\n            let row = row.child(self.capture_action(kind, colors, cx));"
-        ));
+        assert!(
+            actions.find("\"advanced-memory-export\"").unwrap()
+                < actions
+                    .find("self.capture_action(kind, colors, cx)")
+                    .unwrap()
+        );
+        assert_eq!(
+            actions
+                .matches("self.capture_action(kind, colors, cx)")
+                .count(),
+            1
+        );
+        assert!(!actions.contains("\"advanced-memory-cancel\""));
         // The bitmap findings state shares that one slot instead of adding a
         // second capture or cancel button.
         let bitmap_findings = runtime_source(include_str!("auxiliary.rs"));

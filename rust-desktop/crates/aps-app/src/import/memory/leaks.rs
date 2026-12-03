@@ -140,22 +140,13 @@ impl ImportWorkspace {
             LeakTab::Lifecycle => &self.memory_state.leak_lifecycle_column_widths,
         };
 
-        let summary = div()
-            .w_full()
-            .flex()
-            .items_center()
-            .gap(px(8.))
-            .child(studio::section_title(
-                language.text(TextKey::MemoryPageMemoryLeaks),
-                colors,
-            ))
-            .child(
-                div().flex_1().min_w_0().child(
-                    studio::supporting(language.text(TextKey::MemoryPageMemoryLeaksDetail), colors)
-                        .whitespace_nowrap()
-                        .text_ellipsis(),
-                ),
-            );
+        let summary = div().w_full().flex().items_center().gap(px(8.)).child(
+            div().flex_1().min_w_0().child(
+                studio::supporting(language.text(TextKey::MemoryPageMemoryLeaksDetail), colors)
+                    .whitespace_nowrap()
+                    .text_ellipsis(),
+            ),
+        );
 
         let notes = div()
             .w_full()
@@ -435,10 +426,6 @@ impl ImportWorkspace {
                 .flex()
                 .items_center()
                 .gap(px(8.))
-                .child(studio::section_title(
-                    localized(lang, "External offline report", "外部离线报告"),
-                    colors,
-                ))
                 .child(div().flex_1())
                 .child(
                     toolbar_button(

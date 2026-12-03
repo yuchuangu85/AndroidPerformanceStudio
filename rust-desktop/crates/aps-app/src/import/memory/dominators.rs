@@ -1,4 +1,4 @@
-//! Dominator tree workspace (three panes) plus the whole-snapshot KPI strip.
+//! Dominator tree and instance details below a shared filter bar and KPI strip.
 //!
 //! MemoryDominatorWorkspace.kt and the Dominators branch of
 //! MemoryInvestigationWorkspace.kt / MemoryProfilerScreen.kt are the behavior
@@ -10,7 +10,7 @@ use super::ImportWorkspace;
 use super::comparison::{format_bytes, format_count, row_background};
 use super::state::{MemoryState, MemoryTable};
 use super::widgets::{
-    self, TABLE_FONT, TABLE_HEADER_HEIGHT, TABLE_LINE, TABLE_ROW_HEIGHT, header_cell, kpi_card,
+    self, PANE_TITLE_HEIGHT, TABLE_FONT, TABLE_LINE, TABLE_ROW_HEIGHT, header_cell, kpi_card,
     resizable_header,
 };
 use crate::studio::{self, StudioColors};
@@ -30,8 +30,6 @@ use gpui_kit::{
 use std::collections::BTreeSet;
 use std::rc::Rc;
 
-const FILTERS_WIDTH: f32 = 190.;
-const INSPECTOR_WIDTH: f32 = 330.;
 const MIN_TREE_WIDTH: f32 = 280.;
 const MIN_INSPECTOR_WIDTH: f32 = 260.;
 const SUMMARY_HEIGHT: f32 = 44.;
@@ -59,7 +57,7 @@ fn dominator_pane_widths(width: f32) -> (std::ops::Range<Pixels>, std::ops::Rang
     (
         px(tree_min)..px((width - inspector_min).max(tree_min)),
         px(inspector_min)..px(inspector_max),
-        px(INSPECTOR_WIDTH.clamp(inspector_min, inspector_max)),
+        px((width * 0.5).clamp(inspector_min, inspector_max)),
     )
 }
 
@@ -546,19 +544,22 @@ fn dominator_tree_card(
         .flex_col()
         .child(
             div()
+                .h(px(PANE_TITLE_HEIGHT))
+                .flex_shrink_0()
+                .flex()
+                .items_center()
                 .px(px(8.))
-                .pt(px(8.))
-                .pb(px(4.))
-                .child(studio::section_title(
-                    language.text(TextKey::MemoryPageDominatorTree),
-                    colors,
-                )),
+                .child(
+                    studio::section_title(language.text(TextKey::MemoryPageDominatorTree), colors)
+                        .line_height(px(TABLE_LINE)),
+                ),
         )
+        .child(studio::divider(colors))
         .child(
             div()
                 .id("memory-dominator-tree-header")
                 .w_full()
-                .h(px(TABLE_HEADER_HEIGHT))
+                .h(px(PANE_TITLE_HEIGHT))
                 .flex_shrink_0()
                 .flex()
                 .items_center()
@@ -728,20 +729,23 @@ impl ImportWorkspace {
         let entity = cx.entity();
         let match_entity = entity.clone();
         let regex_entity = entity;
-        div()
-            .id("memory-dominator-filters")
+        studio::card(colors)
+            .id("memory-filters-card")
             .w_full()
-            .flex()
-            .flex_col()
+            .flex_shrink_0()
+            .flex_row()
+            .flex_wrap()
+            .items_center()
+            .px(px(8.))
+            .py(px(4.))
             .gap(px(10.))
-            .child(studio::section_title(
-                language.text(TextKey::MemoryPageFilters),
-                colors,
-            ))
-            // Compose ProfilerCompactTextField: 24 dp accent-outlined field on
-            // the field surface, matching the filters pane's other controls.
             .child(
-                div().w_full().child(
+                studio::section_title(language.text(TextKey::MemoryPageFilters), colors)
+                    .flex_shrink_0()
+                    .whitespace_nowrap(),
+            )
+            .child(
+                div().w(px(220.)).child(
                     Input::new(&input)
                         .h(px(24.))
                         .rounded(px(4.))
@@ -758,6 +762,7 @@ impl ImportWorkspace {
                     true,
                     colors,
                 )
+                .flex_shrink_0()
                 .on_click(move |_, _, cx| {
                     let _ = match_entity.update(cx, |this, cx| {
                         this.memory_set_match_case(!match_case, cx);
@@ -772,6 +777,7 @@ impl ImportWorkspace {
                     true,
                     colors,
                 )
+                .flex_shrink_0()
                 .on_click(move |_, _, cx| {
                     let _ = regex_entity.update(cx, |this, cx| {
                         this.memory_set_regex(!use_regex, cx);
@@ -878,35 +884,7 @@ impl ImportWorkspace {
         if let Some(distribution) = distribution {
             root = root.child(distribution);
         }
-        root.child(
-            div()
-                .id("memory-dominator-panes")
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .flex()
-                .gap(px(CARD_GAP))
-                .child(
-                    studio::card(colors)
-                        .id("memory-filters-card")
-                        .w(px(FILTERS_WIDTH))
-                        .h_full()
-                        .flex_shrink_0()
-                        .p(px(10.))
-                        .gap(px(10.))
-                        .child(
-                            div()
-                                .id("memory-dominator-filters-scroll")
-                                .flex_1()
-                                .min_h_0()
-                                .w_full()
-                                .overflow_y_scrollbar()
-                                .child(filters),
-                        ),
-                )
-                .child(split),
-        )
-        .into_any_element()
+        root.child(filters).child(split).into_any_element()
     }
 }
 
@@ -915,9 +893,9 @@ mod tests {
     use super::*;
 
     #[::core::prelude::v1::test]
-    fn dominator_split_preserves_default_inspector_width_and_reserves_both_minima() {
+    fn dominator_split_defaults_to_equal_widths_and_reserves_both_minima() {
         let (tree, inspector, initial) = dominator_pane_widths(1_000.);
-        assert_eq!(initial, px(330.));
+        assert_eq!(initial, px(500.));
         assert_eq!(tree, px(280.)..px(740.));
         assert_eq!(inspector, px(260.)..px(720.));
         assert_eq!(tree.end + inspector.start, px(1_000.));

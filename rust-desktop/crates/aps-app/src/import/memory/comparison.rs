@@ -761,10 +761,6 @@ impl ImportWorkspace {
             .flex_wrap()
             .gap(px(8.))
             .py(px(4.))
-            .child(studio::section_title(
-                language.text(TextKey::MemoryPageComparisonTitle),
-                colors,
-            ))
             .child(snapshot_selector(
                 "memory-comparison-select-a",
                 TextKey::MemoryPageMemoryCompareA,

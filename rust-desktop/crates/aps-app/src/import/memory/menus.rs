@@ -197,6 +197,30 @@ impl ImportWorkspace {
 mod tests {
     use super::*;
 
+    #[::core::prelude::v1::test]
+    fn task_navigation_keeps_existing_view_menu_indices() {
+        use MemoryViewMode::*;
+        for (index, mode) in [
+            Dashboard,
+            Classes,
+            Dominators,
+            Diff,
+            LeakAnalysis,
+            BitmapDump,
+            NativeHeap,
+            SampledArt,
+            LiveCompare,
+            Diagnosis,
+            History,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            assert_eq!(memory_view_mode(index as u8), Some(mode));
+        }
+        assert_eq!(memory_view_mode(11), None);
+    }
+
     fn tabs(ids_and_active: &[(u64, bool)]) -> Vec<(u64, String, bool)> {
         ids_and_active
             .iter()

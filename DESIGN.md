@@ -419,8 +419,9 @@ User-requested Android Studio-style leak analysis supersedes the earlier exclusi
 ## Filled Memory Analysis Workspaces (2026-10-28)
 
 - Overview's class histogram fills the available height beneath its metrics, with a 4dp gap above the status bar. Keep its title and sort headers outside the independently scrolling rows; do not cap the table at 300dp or scroll the whole overview to reveal the table.
-- In Dominators, keep Filters in a separate full-height pane and combine the dominator tree and Instance Details into one zero-padding StudioCard with an unframed split interior. All panes share a bottom edge, 4dp above the status bar when the workspace fits; do not reserve a hidden horizontal-scrollbar strip.
-- Start the tree/details ratio at 62 percent. Use a centered 1dp vertical divider in a 7dp drag target, horizontal-resize cursor, keyboard left/right steps, and accessibility progress. Reserve at least 260dp per pane when space permits, and retain the user's ratio across selection, search, language, and window-size changes. Keep very narrow layouts horizontally reachable without negative widths.
+- In Dominators, put the compact Filters bar across the workspace below the heap metrics and above both the dominator tree and Instance Details. Keep search, Match Case, and Regex in the bar, wrapping controls when space is tight. The resizable tree/details split fills the remaining height with a 4dp gap above the status bar; do not reserve a hidden horizontal-scrollbar strip.
+- Use equal 28px title strips for the dominator tree and Instance Details. The dominator Class Name header and inspector Fields/References tab strip also use 28px heights; both lists retain 20px data rows. Use the shared Memory table typography (13px at the default scale in Rust) for the two list titles, column headers, and row text.
+- Start the tree/details ratio at 50 percent. Use a centered 1dp vertical divider in a 7dp drag target, horizontal-resize cursor, keyboard left/right steps, and accessibility progress. Reserve at least 260dp per pane when space permits, and retain the user's ratio across selection, search, language, and window-size changes. Keep very narrow layouts horizontally reachable without negative widths.
 - Let the dominator list and details table use their full pane height. Reserve scrollbar height only for real horizontal overflow, not as permanent bottom padding. Preserve tree expansion, object identity, field/reference behavior, filtering, and overview sorting/highlighting.
 
 ## Leak Analysis Naming And Spacing (2026-10-28)
@@ -1319,16 +1320,57 @@ client (GPUI's default is a null client), so any provider request failed with
 
 - Every capture has exactly one entry. The bitmap dump and the native heap
   capture live on their own pages, immediately after 导入产物/导出产物, and are
-  no longer offered in the toolbar; ART samples still capture from the memory
-  toolbar's capture group.
+  no longer offered in the toolbar. ART recording also lives on its own
+  evidence page after import/export (see Memory Task Navigation below).
 - Each of those page captures occupies a single action slot: it starts the
   capture when idle and becomes 取消操作 while one runs, so the page never
   renders a separate cancel button beside it. The Bitmap findings state (an
   imported HPROF without a bitmap dump) reuses that same slot instead of adding
   a second capture or a disabled export.
 
+### Memory Task Navigation (2026-12-03)
+
+- Navigation identifies the active page; do not repeat a page-level title in
+  its content, including Overview, comparison, diagnosis, Native/ART, Bitmap,
+  leak sources and production history. Keep contextual actions, evidence
+  boundaries, status text and internal panel/table headings unchanged.
+- The Rust Memory workspace uses task-first navigation in this order: Heap
+  Investigation, Allocation Profiling, Image Investigation, Scenario Diagnosis,
+  Live Compare and
+  Production Investigation. These are investigation tasks, not mutually
+  exclusive memory domains; image resources may span Java, Native and graphics.
+- Heap Investigation contains Overview, Classes, Dominators, Heap Snapshot
+  Comparison and Leak Analysis. A Java heap evidence label applies to HPROF
+  views, not external Shark or live Agent reports. Leak Analysis owns its
+  existing APS HPROF / offline Shark / Live Agent source selector; Agent is not
+  duplicated in primary navigation.
+- Allocation Profiling contains Native allocation samples and ART allocation
+  samples. Image Investigation exposes existing Bitmap evidence only; this
+  navigation change does not add an unimplemented graphics capability.
+- Primary navigation never starts capture. Heap capture/mapping are contextual
+  actions in Heap Investigation. Native, ART and Bitmap pages each own exactly
+  one capture/cancel slot after import/export. AI is always the final item in
+  the primary task row, pinned to the right edge outside the horizontally
+  scrollable, flexible task area; its enabled state follows supported evidence in the
+  current view. HPROF snapshot tabs do not appear in independent sampling/image
+  pages.
+- Derive the selected task from the existing view mode so imports, saved
+  snapshots, drilldowns and menu routes stay consistent. Keep menu indices and
+  evidence state unchanged. Reselecting the current task preserves its view and
+  must not disconnect its live Agent. English/Chinese labels use shared resources.
+- Keep the existing compact controls, palette and typography. The evidence row
+  wraps on narrow windows; task navigation scrolls if needed. No new dependency.
+- Verify exhaustive task/view membership, contextual capture/cancel ownership,
+  source selection, locale completeness, memory regressions and native layout.
+
 ### Live Memory Comparison (2026-11-25)
 
+- Device/process selector groups share an equal-width horizontal row. Preserve
+  an independent process picker and status for each device; allow horizontal
+  scrolling with a 300px minimum group width instead of stacking device groups.
+- Keep the introductory sampling note after the refresh/start/stop/export
+  buttons in the same vertically centered wrapping row, not a separate header
+  or description row. Preserve the full note; wrap when space is insufficient.
 - In the Memory workspace, **Live Compare** is a separate mode from HPROF and
   snapshot diff. Each online device has its own searchable process selector;
   selections do not change the application-wide title-bar target.

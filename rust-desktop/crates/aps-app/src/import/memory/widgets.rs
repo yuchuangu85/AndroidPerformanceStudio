@@ -18,6 +18,8 @@ use gpui_kit::{
     *,
 };
 
+/// Title strip height shared by the dominator tree and instance details.
+pub(super) const PANE_TITLE_HEIGHT: f32 = 28.;
 /// Compose ViewerTypography.bodyCompact line height + 4 dp row padding.
 pub(super) const TABLE_ROW_HEIGHT: f32 = 20.;
 /// Compose CLASSIFIER_HEADER_HEIGHT.

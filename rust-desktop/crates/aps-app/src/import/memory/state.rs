@@ -52,6 +52,74 @@ impl MemoryViewMode {
     }
 }
 
+/// Tasks group evidence views without changing persisted view/menu identities.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(super) enum MemoryTask {
+    LiveCompare,
+    Diagnosis,
+    HeapInvestigation,
+    Allocations,
+    Images,
+    Production,
+}
+
+impl MemoryTask {
+    pub(super) const ALL: [Self; 6] = [
+        Self::HeapInvestigation,
+        Self::Allocations,
+        Self::Images,
+        Self::Diagnosis,
+        Self::LiveCompare,
+        Self::Production,
+    ];
+
+    pub(super) fn for_view(mode: MemoryViewMode) -> Self {
+        match mode {
+            MemoryViewMode::LiveCompare => Self::LiveCompare,
+            MemoryViewMode::Diagnosis => Self::Diagnosis,
+            MemoryViewMode::Dashboard
+            | MemoryViewMode::Classes
+            | MemoryViewMode::Dominators
+            | MemoryViewMode::Diff
+            | MemoryViewMode::LeakAnalysis => Self::HeapInvestigation,
+            MemoryViewMode::NativeHeap | MemoryViewMode::SampledArt => Self::Allocations,
+            MemoryViewMode::BitmapDump => Self::Images,
+            MemoryViewMode::History => Self::Production,
+        }
+    }
+
+    pub(super) fn label(self) -> TextKey {
+        match self {
+            Self::LiveCompare => TextKey::MemoryCompareView,
+            Self::Diagnosis => TextKey::MemoryTaskDiagnosis,
+            Self::HeapInvestigation => TextKey::MemoryTaskHeapInvestigation,
+            Self::Allocations => TextKey::MemoryTaskAllocations,
+            Self::Images => TextKey::MemoryTaskImages,
+            Self::Production => TextKey::MemoryTaskProduction,
+        }
+    }
+
+    pub(super) fn views(self) -> &'static [MemoryViewMode] {
+        use MemoryViewMode::*;
+        match self {
+            Self::LiveCompare => &[LiveCompare],
+            Self::Diagnosis => &[Diagnosis],
+            Self::HeapInvestigation => &[Dashboard, Classes, Dominators, Diff, LeakAnalysis],
+            Self::Allocations => &[NativeHeap, SampledArt],
+            Self::Images => &[BitmapDump],
+            Self::Production => &[History],
+        }
+    }
+
+    pub(super) fn target(self, current: MemoryViewMode) -> MemoryViewMode {
+        if Self::for_view(current) == self {
+            current
+        } else {
+            self.views()[0]
+        }
+    }
+}
+
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum InspectorTab {
     Fields,
@@ -772,6 +840,63 @@ fn classifier_leak_ids(
 mod tests {
     use super::*;
     use aps_memory::{ArrangeBy, ClassScope, ClassStats, LeakFilter};
+
+    #[::core::prelude::v1::test]
+    fn memory_task_navigation_order_matches_investigation_workflow() {
+        assert_eq!(
+            MemoryTask::ALL,
+            [
+                MemoryTask::HeapInvestigation,
+                MemoryTask::Allocations,
+                MemoryTask::Images,
+                MemoryTask::Diagnosis,
+                MemoryTask::LiveCompare,
+                MemoryTask::Production,
+            ]
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn memory_tasks_cover_every_view_once_without_reclassifying_images_as_a_heap() {
+        use MemoryViewMode::*;
+        let expected = [
+            Dashboard,
+            Classes,
+            Dominators,
+            Diff,
+            BitmapDump,
+            NativeHeap,
+            SampledArt,
+            LeakAnalysis,
+            LiveCompare,
+            Diagnosis,
+            History,
+        ];
+        let views: Vec<_> = MemoryTask::ALL
+            .into_iter()
+            .flat_map(|task| task.views().iter().copied())
+            .collect();
+        assert_eq!(views.len(), expected.len());
+        for mode in expected {
+            assert_eq!(views.iter().filter(|&&view| view == mode).count(), 1);
+            let task = MemoryTask::for_view(mode);
+            assert!(task.views().contains(&mode));
+            assert_eq!(
+                task.target(mode),
+                mode,
+                "reselecting a task keeps its evidence view"
+            );
+        }
+        assert_eq!(MemoryTask::Allocations.views(), &[NativeHeap, SampledArt]);
+        assert_eq!(MemoryTask::Images.views(), &[BitmapDump]);
+        assert_eq!(MemoryTask::HeapInvestigation.target(NativeHeap), Dashboard);
+        assert_eq!(MemoryTask::Allocations.target(Classes), NativeHeap);
+        for task in MemoryTask::ALL {
+            for language in [Language::English, Language::SimplifiedChinese] {
+                assert!(!language.text(task.label()).is_empty());
+            }
+        }
+    }
 
     fn dominator_page(parent: u64) -> Arc<DominatorsPage> {
         Arc::new(DominatorsPage {

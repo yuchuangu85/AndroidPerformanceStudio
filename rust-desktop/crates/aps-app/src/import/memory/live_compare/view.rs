@@ -106,6 +106,7 @@ impl ImportWorkspace {
         let actions = div()
             .flex()
             .flex_wrap()
+            .items_center()
             .gap(px(metrics::PANEL_GAP))
             .child(
                 studio::text_button(
@@ -146,6 +147,11 @@ impl ImportWorkspace {
                     colors,
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.memory_compare_export_html(cx))),
+            )
+            .child(
+                studio::supporting(language.text(TextKey::MemoryCompareIntro), colors)
+                    .flex_1()
+                    .min_w(px(240.)),
             );
         let mut content = div()
             .id(("memory-compare-content", state.section as usize))
@@ -180,6 +186,13 @@ impl ImportWorkspace {
                     colors,
                 ));
             }
+            let mut targets = div()
+                .id("memory-compare-targets")
+                .w_full()
+                .flex()
+                .items_start()
+                .gap(px(metrics::PANEL_GAP))
+                .overflow_x_scrollbar();
             for row in &state.devices {
                 let color = state
                     .session
@@ -191,11 +204,13 @@ impl ImportWorkspace {
                         })
                     })
                     .map(|index| series_color(index, colors));
-                devices = devices.child(device_row(
-                    row, color, can_select, language, colors, window, cx,
-                ));
+                targets = targets.child(
+                    device_row(row, color, can_select, language, colors, window, cx)
+                        .flex_1()
+                        .min_w(px(300.)),
+                );
             }
-            content = content.child(devices);
+            content = content.child(devices.child(targets));
         }
 
         let elapsed = state
@@ -327,14 +342,6 @@ impl ImportWorkspace {
             }
         }
         studio::page_fill(colors)
-            .child(studio::section_title(
-                language.text(TextKey::MemoryCompareView),
-                colors,
-            ))
-            .child(studio::supporting(
-                language.text(TextKey::MemoryCompareIntro),
-                colors,
-            ))
             .child(actions)
             .when_some(state.session.as_ref(), |page, session| {
                 page.child(overall_values(&session.series, language, colors))
@@ -1033,6 +1040,54 @@ fn series_color(index: usize, colors: &StudioColors) -> Rgba {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[::core::prelude::v1::test]
+    fn device_process_selectors_share_a_horizontal_equal_width_row() {
+        let source = include_str!("view.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap();
+        let targets = source
+            .split_once("let mut targets = div()")
+            .unwrap()
+            .1
+            .split_once("content = content.child(devices.child(targets))")
+            .unwrap()
+            .0;
+        assert!(targets.contains(".overflow_x_scrollbar()"));
+        assert!(!targets.contains(".flex_col()"));
+        assert!(!targets.contains(".flex_wrap()"));
+        assert!(targets.contains("targets = targets.child("));
+        assert!(targets.contains(".flex_1()"));
+        assert!(targets.contains(".min_w(px(300.))"));
+        assert!(
+            targets.contains("device_row(row, color, can_select, language, colors, window, cx)")
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn introduction_follows_buttons_in_the_same_wrapping_row() {
+        let source = include_str!("view.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap();
+        let actions = source
+            .split_once("let actions = div()")
+            .unwrap()
+            .1
+            .split_once("let mut content = div()")
+            .unwrap()
+            .0;
+        assert!(actions.contains(".flex_wrap()"));
+        assert!(actions.contains(".items_center()"));
+        assert!(
+            actions.find("\"memory-compare-export-html\"").unwrap()
+                < actions.find("TextKey::MemoryCompareIntro").unwrap()
+        );
+        assert_eq!(source.matches("TextKey::MemoryCompareIntro").count(), 1);
+        assert!(!source.contains("TextKey::MemoryCompareView"));
+        assert!(source.contains(".child(actions)"));
+    }
 
     #[::core::prelude::v1::test]
     fn overall_memory_is_always_three_distinct_metrics() {

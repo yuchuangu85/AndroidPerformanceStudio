@@ -1,0 +1,11 @@
+{
+  "memory_task_diagnosis": "Scenario diagnosis",
+  "memory_task_heap_investigation": "Heap investigation",
+  "memory_task_allocations": "Allocation profiling",
+  "memory_task_images": "Image investigation",
+  "memory_task_production": "Production investigation",
+  "memory_evidence_java_heap": "Java heap snapshot",
+  "memory_evidence_native_samples": "Native allocation samples",
+  "memory_evidence_art_samples": "ART allocation samples",
+  "memory_snapshot_comparison": "Heap snapshot comparison"
+}
