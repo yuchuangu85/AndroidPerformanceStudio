@@ -145,6 +145,27 @@ fn process_scoped_actual_frames_and_concurrent_gc_are_separate_metrics() {
     let report = session
         .memory_retest(target.upid, 100, 200, &cancel)
         .unwrap();
+    let timeline = session
+        .memory_impact(target.upid, 100, 200, &cancel)
+        .unwrap();
+    let frames = timeline
+        .signals
+        .iter()
+        .find(|s| s.kind == aps_perfetto::memory_impact::ImpactKind::ActualFrame)
+        .unwrap();
+    assert!(!frames.events.is_empty());
+    assert!(
+        frames
+            .events
+            .iter()
+            .all(|e| e.start_ns >= 100 && e.end_ns <= 200 && e.end_ns > e.start_ns)
+    );
+    assert!(
+        frames
+            .events
+            .iter()
+            .all(|e| e.label.as_deref() != Some("foreign"))
+    );
     assert_eq!(report.source_digest, session.source_digest());
     assert_eq!(report.process_name.as_deref(), Some("example.retest"));
     assert_eq!(report.pid, 30);
@@ -220,6 +241,18 @@ fn incomplete_frames_are_not_substituted_with_sched_or_gc_data() {
         .memory_retest(target.upid, 100, 200, &cancel)
         .unwrap();
     assert_eq!(result.frames, RetestMetric::Incomplete);
+    let impact = session
+        .memory_impact(target.upid, 100, 200, &cancel)
+        .unwrap();
+    assert_eq!(
+        impact
+            .signals
+            .iter()
+            .find(|s| s.kind == aps_perfetto::memory_impact::ImpactKind::ActualFrame)
+            .unwrap()
+            .coverage,
+        aps_perfetto::memory_impact::ImpactCoverage::Incomplete
+    );
     assert!(matches!(result.gc, RetestMetric::Observed(_)));
 }
 

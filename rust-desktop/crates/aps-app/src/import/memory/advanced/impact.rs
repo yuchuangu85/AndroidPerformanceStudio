@@ -885,6 +885,8 @@ fn signal_name(lang: Language, signal: ImpactKind) -> &'static str {
             "System block I/O · context only",
             "系统块 I/O · 仅背景",
         ),
+        ImpactKind::MainRunning => l(lang, "Main thread running", "主线程运行"),
+        ImpactKind::ActualFrame => l(lang, "Actual surface frame duration", "实际 Surface 帧耗时"),
     }
 }
 
@@ -898,6 +900,11 @@ fn coverage_label(lang: Language, coverage: ImpactCoverage) -> &'static str {
         ),
         ImpactCoverage::Observed => l(lang, "Observed", "已观测"),
         ImpactCoverage::Truncated => l(lang, "Limited by event budget", "达到事件上限，结果不全"),
+        ImpactCoverage::Incomplete => l(
+            lang,
+            "Known loss or incomplete events",
+            "已知丢失或事件不完整",
+        ),
     }
 }
 

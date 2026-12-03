@@ -49,6 +49,10 @@ pub(super) const MEMORY_DOMINATOR_PAGE: usize = 500;
 pub(super) const MEMORY_ARRAY_PAGE: usize = 200;
 
 impl ImportWorkspace {
+    #[cfg(debug_assertions)]
+    pub(crate) fn open_debug_allocation(&mut self, cx: &mut Context<Self>) {
+        self.allocation_debug_open(cx);
+    }
     pub(super) fn memory_resize_column(
         &mut self,
         table: MemoryTable,

@@ -51,6 +51,17 @@ events(kind,ts,dur,name) AS (
   SELECT 8,f.ts,0,f.name FROM ftrace_event f
   JOIN cpu c USING(ucpu) JOIN target p ON p.machine_id IS c.machine_id
   WHERE f.name IN ('block_rq_issue','block_rq_complete')
+  UNION ALL
+  SELECT 9,s.ts,s.dur,'Running' FROM sched s JOIN main_thread m USING(utid)
+  WHERE s.dur>0
+  UNION ALL
+  -- Actual surface frames keep their full duration, unlike clipped GC/state spans.
+  SELECT 10,s.ts,s.dur,s.layer_name FROM actual_frame_timeline_slice s
+  JOIN target p ON p.upid=s.upid
+  WHERE s.dur>0 AND s.surface_frame_token IS NOT NULL
+    AND s.display_frame_token IS NOT NULL AND s.layer_name IS NOT NULL
+    AND COALESCE(s.present_type,'')!='Dropped Frame'
+    AND s.ts>=p.lo AND s.ts<p.hi AND s.dur<=p.hi-s.ts
 ),
 coverage AS (
   SELECT DISTINCT kind FROM events
@@ -60,6 +71,11 @@ coverage AS (
   SELECT 5 FROM thread_state s JOIN main_thread m USING(utid) WHERE s.dur>0 AND s.io_wait IS NOT NULL
   UNION
   SELECT 7 FROM thread_state s JOIN main_thread m USING(utid) WHERE s.dur>0
+  UNION
+  SELECT 10 FROM actual_frame_timeline_slice s JOIN target p ON p.upid=s.upid
+  WHERE s.dur>0 AND s.surface_frame_token IS NOT NULL
+    AND s.display_frame_token IS NOT NULL AND s.layer_name IS NOT NULL
+    AND COALESCE(s.present_type,'')!='Dropped Frame'
 ),
 ranked AS (
   SELECT *,

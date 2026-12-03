@@ -1,0 +1,22 @@
+{
+  "memory_allocation_hotspots": "Allocation hotspots",
+  "memory_allocation_stack": "Call stack",
+  "memory_allocation_function": "Function / method",
+  "memory_allocation_bytes": "Allocated",
+  "memory_allocation_count": "Allocations",
+  "memory_allocation_samples": "Sample records",
+  "memory_allocation_net": "Net bytes",
+  "memory_allocation_select": "Select an allocation site to inspect its call stack.",
+  "memory_allocation_unresolved": "Unresolved leaf",
+  "memory_allocation_evidence": "Evidence details",
+  "memory_allocation_site": "PID {pid} · UPID {upid} · {heap} · Callsite {site}",
+  "memory_allocation_page": "Sites {start}–{end} · ordered by allocated bytes",
+  "memory_allocation_net_count": "Net allocation count: {count}",
+  "memory_allocation_window_start": "Start (trace ns)",
+  "memory_allocation_window_end": "End (trace ns)",
+  "memory_allocation_verified": "Verified ELF function",
+  "memory_allocation_managed": "Recorded managed method",
+  "memory_allocation_recorded": "Recorded / unresolved",
+  "memory_allocation_copy": "Copy evidence",
+  "memory_allocation_raw_frame": "Module: {module}\nRecorded PC: {pc}\nBuild ID: {build}\n{verified}"
+}

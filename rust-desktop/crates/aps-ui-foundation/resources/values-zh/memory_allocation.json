@@ -1,0 +1,22 @@
+{
+  "memory_allocation_hotspots": "分配热点",
+  "memory_allocation_stack": "调用栈",
+  "memory_allocation_function": "函数 / 方法",
+  "memory_allocation_bytes": "分配量",
+  "memory_allocation_count": "分配计数",
+  "memory_allocation_samples": "采样记录数",
+  "memory_allocation_net": "净变化字节",
+  "memory_allocation_select": "选择分配调用点以查看调用栈。",
+  "memory_allocation_unresolved": "叶帧未解析",
+  "memory_allocation_evidence": "证据详情",
+  "memory_allocation_site": "PID {pid} · UPID {upid} · {heap} · 调用点 {site}",
+  "memory_allocation_page": "调用点 {start}–{end} · 按分配量排序",
+  "memory_allocation_net_count": "净变化计数：{count}",
+  "memory_allocation_window_start": "起点（轨迹 ns）",
+  "memory_allocation_window_end": "终点（轨迹 ns）",
+  "memory_allocation_verified": "已校验 ELF 函数",
+  "memory_allocation_managed": "已记录托管方法",
+  "memory_allocation_recorded": "轨迹记录 / 未解析",
+  "memory_allocation_copy": "复制证据",
+  "memory_allocation_raw_frame": "模块：{module}\n轨迹 PC：{pc}\nBuild ID：{build}\n{verified}"
+}

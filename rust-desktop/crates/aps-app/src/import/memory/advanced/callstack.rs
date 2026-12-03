@@ -1,3 +1,4 @@
+use super::super::widgets::{TABLE_FONT, TABLE_LINE};
 use super::*;
 use crate::source::{memory_art::ArtMethodEvidence, memory_native::NativeLineEvidence};
 use aps_perfetto::{
@@ -5,6 +6,10 @@ use aps_perfetto::{
     native_symbols::{ElfAbi, NativeFrameAddress, NativeSymbol, NativeSymbolFile},
 };
 use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::{
+    popover::Popover,
+    resizable::{h_resizable, resizable_panel},
+};
 
 #[derive(Clone, Copy, PartialEq, Eq)]
 struct StackKey {
@@ -14,6 +19,24 @@ struct StackKey {
     upid: Option<u64>,
     kind: AdvancedMemoryKind,
     row: usize,
+}
+impl StackKey {
+    fn matches_page(
+        self,
+        trace: SourceDigest,
+        page: usize,
+        window: Option<HeapProfileWindow>,
+        upid: Option<u64>,
+        kind: AdvancedMemoryKind,
+        rows: usize,
+    ) -> bool {
+        self.trace == trace
+            && self.page == page
+            && self.window == window
+            && self.upid == upid
+            && self.kind == kind
+            && self.row < rows
+    }
 }
 #[derive(Default)]
 pub(super) struct StackUi {
@@ -65,6 +88,20 @@ fn apk_owns_mapping(apk_path: &str, module: &str) -> bool {
 }
 
 impl StackUi {
+    fn allocation_selection(&self, data: &HeapDataset, kind: AdvancedMemoryKind) -> Option<usize> {
+        let key = self.key?;
+        let page = &data.page;
+        key.matches_page(
+            page.source_digest,
+            page.offset,
+            page.window,
+            data.upid,
+            kind,
+            page.rows.len(),
+        )
+        .then_some(key.row)
+    }
+
     pub(super) fn invalidate(&mut self, kind: AdvancedMemoryKind) {
         if self.key.is_some_and(|key| key.kind == kind) {
             self.generation = self.generation.wrapping_add(1);
@@ -163,6 +200,81 @@ fn tr(lang: Language, en: &'static str, zh: &'static str) -> &'static str {
     } else {
         en
     }
+}
+
+pub(super) fn allocation_bytes(value: i64) -> String {
+    let magnitude = super::super::auxiliary::memory_bytes(value.unsigned_abs());
+    if value < 0 {
+        format!("-{magnitude}")
+    } else {
+        magnitude
+    }
+}
+
+fn allocation_cell(value: impl Into<SharedString>, width: f32) -> Div {
+    div()
+        .w(px(width))
+        .flex_shrink_0()
+        .px(px(6.))
+        .text_right()
+        .whitespace_nowrap()
+        .text_ellipsis()
+        .child(value.into())
+}
+
+fn allocation_site(row: &HeapProfileRow, language: Language) -> String {
+    language.format(
+        TextKey::MemoryAllocationSite,
+        &[
+            ("pid", &row.pid),
+            ("upid", &row.upid),
+            ("heap", &row.heap_name.as_deref().unwrap_or("—")),
+            ("site", &row.callsite_id),
+        ],
+    )
+}
+
+fn allocation_evidence(
+    id: impl Into<ElementId>,
+    text: String,
+    language: Language,
+    colors: &studio::StudioColors,
+) -> impl IntoElement {
+    let colors = *colors;
+    let id = id.into();
+    let trigger = toolbar_button(
+        id.clone(),
+        language.text(TextKey::MemoryAllocationEvidence),
+        true,
+        false,
+        &colors,
+    );
+    let popover_id: ElementId = (id, "popover").into();
+    Popover::new(popover_id)
+        .trigger(trigger)
+        .content(move |_, _, _| {
+            let copy = text.clone();
+            div()
+                .w(px(440.))
+                .max_h(px(320.))
+                .overflow_y_scrollbar()
+                .flex()
+                .flex_col()
+                .gap_2()
+                .child(studio::selectable(text.clone()))
+                .child(
+                    toolbar_button(
+                        "allocation-copy-evidence",
+                        language.text(TextKey::MemoryAllocationCopy),
+                        true,
+                        false,
+                        &colors,
+                    )
+                    .on_click(move |_, _, cx| {
+                        cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()))
+                    }),
+                )
+        })
 }
 
 fn frame_address(frame: &HeapStackFrame, abi: ElfAbi) -> Option<NativeFrameAddress<'_>> {
@@ -309,8 +421,9 @@ impl ImportWorkspace {
         let applied = data.page.window.unwrap_or(bounds);
         div()
             .flex()
-            .flex_col()
-            .gap_1()
+            .flex_wrap()
+            .items_center()
+            .gap_2()
             .child(studio::supporting(
                 format!(
                     "{} [{}, {}) ns · UPID {}",
@@ -339,16 +452,25 @@ impl ImportWorkspace {
                     .child(
                         div()
                             .w(px(85.))
+                            .child(studio::supporting("UPID", colors))
                             .child(Input::new(&upid).disabled(self.busy)),
                     )
                     .child(
                         div()
                             .w(px(165.))
+                            .child(studio::supporting(
+                                lang.text(TextKey::MemoryAllocationWindowStart),
+                                colors,
+                            ))
                             .child(Input::new(&start).disabled(self.busy)),
                     )
                     .child(
                         div()
                             .w(px(165.))
+                            .child(studio::supporting(
+                                lang.text(TextKey::MemoryAllocationWindowEnd),
+                                colors,
+                            ))
                             .child(Input::new(&end).disabled(self.busy)),
                     )
                     .child(
@@ -416,25 +538,23 @@ impl ImportWorkspace {
         let Some(data) = self.memory_advanced.heap(key.kind).cloned() else {
             return;
         };
-        if data.page.source_digest != key.trace
-            || data.page.offset != key.page
-            || data.page.window != key.window
-            || data.upid != key.upid
-        {
+        if !key.matches_page(
+            data.page.source_digest,
+            data.page.offset,
+            data.page.window,
+            data.upid,
+            key.kind,
+            data.page.rows.len(),
+        ) {
+            return;
+        }
+        if self.memory_advanced.stack.key == Some(key) {
             return;
         }
         let stack = &mut self.memory_advanced.stack;
         stack.generation = stack.generation.wrapping_add(1);
         stack.symbol_error = None;
         let generation = stack.generation;
-        if stack.key == Some(key) {
-            stack.key = None;
-            stack.result = None;
-            stack.symbols = None;
-            stack.symbol_loading = false;
-            cx.notify();
-            return;
-        }
         stack.key = Some(key);
         stack.result = None;
         stack.symbols = None;
@@ -532,7 +652,261 @@ impl ImportWorkspace {
         cx.notify();
     }
 
-    pub(super) fn heap_stack_row(
+    pub(super) fn allocation_trace_details(
+        &self,
+        data: &HeapDataset,
+        colors: &studio::StudioColors,
+    ) -> AnyElement {
+        let mut text = format!("SHA-256: {}", data.page.source_digest.to_hex());
+        if let Ok(report) = &data.analysis {
+            let m = &report.metrics;
+            text.push_str(&format!("\nUPID {:?} · Window {:?}\nAllocated {} B / {} · Net {} B / {}\nRecords {} · Sites {}\nTree incomplete: {} · Dumps incomplete: {} · Detected loss: {}",data.upid,data.page.window,m.allocated_bytes,m.allocated_count,m.net_bytes,m.net_count,m.sample_records,m.callsites,report.tree_incomplete,report.snapshots_incomplete,report.detected_loss));
+        }
+        if let Some(capture) = &data._capture {
+            text.push_str(&format!(
+                "\n{} · PID {} · {}\nboot {} · start {} · API {}",
+                capture.target.process_name,
+                capture.target.pid,
+                capture.target.serial,
+                capture.boot_id,
+                capture.start_ticks,
+                capture.sdk
+            ));
+        }
+        allocation_evidence("allocation-trace-evidence", text, self.language, colors)
+            .into_any_element()
+    }
+
+    pub(super) fn render_allocation_workspace(
+        &self,
+        kind: AdvancedMemoryKind,
+        data: &HeapDataset,
+        colors: &studio::StudioColors,
+        cx: &mut Context<Self>,
+    ) -> AnyElement {
+        let language = self.language;
+        let selected = self.memory_advanced.stack.allocation_selection(data, kind);
+        let mut header = div()
+            .h(px(28.))
+            .flex_shrink_0()
+            .flex()
+            .items_center()
+            .bg(colors.section_background)
+            .text_size(px(TABLE_FONT))
+            .text_color(colors.secondary_text)
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(160.))
+                    .px(px(8.))
+                    .child(language.text(TextKey::MemoryAllocationFunction)),
+            );
+        for (label, width) in [
+            (TextKey::MemoryAllocationBytes, 100.),
+            (TextKey::MemoryAllocationCount, 84.),
+            (TextKey::MemoryAllocationSamples, 90.),
+        ] {
+            header = header.child(allocation_cell(language.text(label), width));
+        }
+        if kind == AdvancedMemoryKind::Native {
+            header = header.child(allocation_cell(
+                language.text(TextKey::MemoryAllocationNet),
+                100.,
+            ));
+        }
+        let mut rows = div()
+            .id("allocation-hotspot-rows")
+            .flex_1()
+            .min_h_0()
+            .overflow_y_scrollbar()
+            .flex()
+            .flex_col();
+        if data.page.rows.is_empty() {
+            rows = rows.child(div().p(px(12.)).child(studio::supporting(
+                language.text(TextKey::MemoryLiveNoSamples),
+                colors,
+            )));
+        }
+        for (index, row) in data.page.rows.iter().enumerate() {
+            rows = rows.child(self.allocation_hotspot_row(kind, data, index, row, colors, cx));
+        }
+        let columns_width = if kind == AdvancedMemoryKind::Native {
+            534.
+        } else {
+            434.
+        };
+        let table = div()
+            .min_w(px(columns_width))
+            .h_full()
+            .flex()
+            .flex_col()
+            .child(header)
+            .child(rows);
+        let hotspots = div()
+            .id("allocation-hotspots")
+            .size_full()
+            .min_w_0()
+            .min_h_0()
+            .flex()
+            .flex_col()
+            .bg(colors.panel)
+            .child(
+                div()
+                    .h(px(28.))
+                    .flex_shrink_0()
+                    .px(px(8.))
+                    .flex()
+                    .items_center()
+                    .child(studio::section_title(
+                        language.text(TextKey::MemoryAllocationHotspots),
+                        colors,
+                    )),
+            )
+            .child(studio::divider(colors))
+            .child(
+                div()
+                    .id("allocation-hotspot-columns")
+                    .flex_1()
+                    .min_h_0()
+                    .overflow_x_scrollbar()
+                    .child(table),
+            );
+        let mut details = div()
+            .id("allocation-stack-details")
+            .size_full()
+            .min_h_0()
+            .min_w_0()
+            .bg(colors.panel)
+            .flex()
+            .flex_col()
+            .child(
+                div()
+                    .h(px(28.))
+                    .flex_shrink_0()
+                    .px(px(8.))
+                    .flex()
+                    .items_center()
+                    .child(studio::section_title(
+                        language.text(TextKey::MemoryAllocationStack),
+                        colors,
+                    )),
+            )
+            .child(studio::divider(colors));
+        let detail = if let Some(index) = selected {
+            self.heap_stack_detail(kind, data, index, &data.page.rows[index], colors, cx)
+        } else {
+            div().p(px(12.)).child(studio::supporting(
+                language.text(TextKey::MemoryAllocationSelect),
+                colors,
+            ))
+        };
+        details = details.child(
+            div()
+                .id("allocation-stack-scroll")
+                .flex_1()
+                .min_h_0()
+                .overflow_y_scrollbar()
+                .child(detail),
+        );
+        container_query(move |size, _, _| {
+            let width = f32::from(size.width);
+            let minimum = (width * 0.35).clamp(0., 280.);
+            let maximum = (width - minimum).max(minimum);
+            h_resizable("allocation-analysis-split")
+                .child(
+                    resizable_panel()
+                        .size_range(px(minimum)..px(maximum))
+                        .child(hotspots),
+                )
+                .child(
+                    resizable_panel()
+                        .size(px(width * 0.4))
+                        .size_range(px(minimum)..px(maximum))
+                        .fixed()
+                        .child(details),
+                )
+        })
+        .flex_1()
+        .min_h_0()
+        .min_w_0()
+        .into_any_element()
+    }
+
+    fn allocation_hotspot_row(
+        &self,
+        kind: AdvancedMemoryKind,
+        data: &HeapDataset,
+        index: usize,
+        row: &HeapProfileRow,
+        colors: &studio::StudioColors,
+        cx: &mut Context<Self>,
+    ) -> Div {
+        let key = StackKey {
+            trace: data.page.source_digest,
+            page: data.page.offset,
+            window: data.page.window,
+            upid: data.upid,
+            kind,
+            row: index,
+        };
+        let selected = self.memory_advanced.stack.key == Some(key);
+        let language = self.language;
+        let mut cells = div()
+            .w_full()
+            .flex()
+            .items_center()
+            .text_size(px(TABLE_FONT))
+            .line_height(px(TABLE_LINE))
+            .child(
+                div()
+                    .flex_1()
+                    .min_w(px(160.))
+                    .px(px(8.))
+                    .whitespace_nowrap()
+                    .text_ellipsis()
+                    .child(row.leaf_frame.clone().unwrap_or_else(|| {
+                        language
+                            .text(TextKey::MemoryAllocationUnresolved)
+                            .to_owned()
+                    })),
+            )
+            .child(allocation_cell(allocation_bytes(row.allocated_bytes), 100.))
+            .child(allocation_cell(row.allocated_count.to_string(), 84.))
+            .child(allocation_cell(row.sample_rows.to_string(), 90.));
+        if kind == AdvancedMemoryKind::Native {
+            cells = cells.child(allocation_cell(allocation_bytes(row.net_bytes), 100.));
+        }
+        div().w_full().flex_shrink_0().child(
+            Button::new(("allocation-hotspot", index))
+                .ghost()
+                .w_full()
+                .h(px(28.))
+                .p_0()
+                .rounded(px(0.))
+                .bg(if selected {
+                    colors.selected_row
+                } else if index.is_multiple_of(2) {
+                    colors.panel
+                } else {
+                    colors.section_background
+                })
+                .text_color(colors.text)
+                .accessibility_label(format!(
+                    "{} · {}",
+                    row.leaf_frame.as_deref().unwrap_or("—"),
+                    allocation_site(row, language)
+                ))
+                .tooltip(format!(
+                    "{}\n{}",
+                    row.leaf_frame.as_deref().unwrap_or("—"),
+                    allocation_site(row, language)
+                ))
+                .child(cells)
+                .on_click(cx.listener(move |this, _, _, cx| this.show_heap_stack(key, cx))),
+        )
+    }
+
+    fn heap_stack_detail(
         &self,
         kind: AdvancedMemoryKind,
         data: &HeapDataset,
@@ -552,42 +926,23 @@ impl ImportWorkspace {
         };
         let stack_ui = &self.memory_advanced.stack;
         let open = stack_ui.key == Some(key);
-        let header = format!(
-            "PID {} · UPID {} · {} · #{} · {} {} · {} / {} B{}\n{}",
-            row.pid,
-            row.upid,
-            row.heap_name.as_deref().unwrap_or("—"),
-            row.callsite_id,
-            row.sample_rows,
-            tr(lang, "samples", "条样本"),
-            row.allocated_count,
-            row.allocated_bytes,
-            if kind == AdvancedMemoryKind::Native {
-                format!(" · net {} / {} B", row.net_count, row.net_bytes)
-            } else {
-                String::new()
-            },
-            row.leaf_frame
-                .as_deref()
-                .unwrap_or(tr(lang, "Unresolved leaf", "叶帧未解析")),
-        );
-        let mut card = studio::card(colors)
-            .p(px(6.))
-            .child(studio::selectable(header))
-            .child(
-                toolbar_button(
-                    ("heap-profile-stack", index),
-                    if open {
-                        tr(lang, "Close call stack", "收起调用栈")
-                    } else {
-                        tr(lang, "Open call stack", "展开调用栈")
-                    },
-                    true,
-                    open,
-                    colors,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| this.show_heap_stack(key, cx))),
-            );
+        let mut card = div()
+            .w_full()
+            .min_w_0()
+            .flex()
+            .flex_col()
+            .gap_2()
+            .p(px(8.))
+            .child(studio::supporting(allocation_site(row, lang), colors));
+        if kind == AdvancedMemoryKind::Native {
+            card = card.child(studio::supporting(
+                lang.format(
+                    TextKey::MemoryAllocationNetCount,
+                    &[("count", &row.net_count)],
+                ),
+                colors,
+            ));
+        }
         if !open {
             return card;
         }
@@ -700,11 +1055,11 @@ impl ImportWorkspace {
                 .or(frame.name.as_deref())
                 .unwrap_or("—");
             let badge = if verified.is_some() {
-                tr(lang, "verified ELF function", "已校验 ELF 函数")
+                TextKey::MemoryAllocationVerified
             } else if frame.managed_method.is_some() {
-                tr(lang, "managed method · recorded", "托管方法 · 轨迹记录")
+                TextKey::MemoryAllocationManaged
             } else {
-                tr(lang, "recorded / unresolved", "轨迹记录／未解析")
+                TextKey::MemoryAllocationRecorded
             };
             let pc = frame
                 .relative_pc
@@ -713,14 +1068,67 @@ impl ImportWorkspace {
             let verified_address = verified
                 .map(|symbol| format!(" · ELF VA 0x{:x} · +0x{:x}", symbol.address, symbol.offset))
                 .unwrap_or_default();
-            card = card.child(studio::selectable(format!(
-                "#{i}  {title} · {badge} · {} · {} {pc} · ELF {}{verified_address}",
-                frame.module.as_deref().unwrap_or("—"),
-                tr(lang, "recorded PC", "轨迹 PC"),
-                frame.build_id.as_deref().unwrap_or("—")
-            )));
+            let module = frame.module.as_deref().unwrap_or("—");
+            let evidence = lang.format(
+                TextKey::MemoryAllocationRawFrame,
+                &[
+                    ("module", &module),
+                    ("pc", &pc),
+                    ("build", &frame.build_id.as_deref().unwrap_or("—")),
+                    ("verified", &verified_address),
+                ],
+            );
+            let mut frame_row = div()
+                .w_full()
+                .min_w_0()
+                .flex_shrink_0()
+                .border_b_1()
+                .border_color(colors.border)
+                .py(px(6.))
+                .flex()
+                .flex_col()
+                .gap_1()
+                .child(
+                    div()
+                        .flex()
+                        .items_start()
+                        .gap_2()
+                        .child(
+                            studio::supporting(format!("#{i}"), colors)
+                                .w(px(28.))
+                                .flex_shrink_0(),
+                        )
+                        .child(
+                            div()
+                                .flex_1()
+                                .min_w_0()
+                                .text_size(px(TABLE_FONT))
+                                .line_height(px(TABLE_LINE))
+                                .font_weight(FontWeight::SEMIBOLD)
+                                .child(studio::selectable(title.to_owned())),
+                        ),
+                )
+                .child(
+                    studio::supporting(module.to_owned(), colors)
+                        .whitespace_nowrap()
+                        .text_ellipsis(),
+                )
+                .child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_2()
+                        .child(studio::supporting(lang.text(badge), colors))
+                        .child(allocation_evidence(
+                            ("allocation-frame-evidence", i),
+                            evidence,
+                            lang,
+                            colors,
+                        )),
+                );
             if let Some(request) = stack_ui.art_source_request(data, key, i) {
-                card = card.child(
+                frame_row = frame_row.child(
                     toolbar_button(
                         ("heap-verified-art-source", i),
                         tr(
@@ -753,12 +1161,12 @@ impl ImportWorkspace {
                         "DWARF 行号候选（编译器路径有歧义）",
                     )
                 };
-                card = card.child(studio::selectable(format!(
+                frame_row = frame_row.child(studio::selectable(format!(
                     "    {label}: {}:{}",
                     hint.compiler_path, hint.line
                 )));
                 if let Some(request) = stack_ui.source_request(key, i) {
-                    card = card.child(
+                    frame_row = frame_row.child(
                         toolbar_button(
                             ("heap-verified-native-source", i),
                             tr(lang, "Verify & open source", "校验并打开源码"),
@@ -774,6 +1182,7 @@ impl ImportWorkspace {
                     );
                 }
             }
+            card = card.child(frame_row);
         }
         card
     }
@@ -783,6 +1192,85 @@ impl ImportWorkspace {
 mod tests {
     use super::*;
     use aps_perfetto::{TraceProcessor, heap_profile::HeapStackCompleteness};
+
+    #[::core::prelude::v1::test]
+    fn selected_hotspot_rejects_other_trace_page_window_process_and_kind() {
+        let trace = SourceDigest::from_bytes([1; 32]);
+        let window = Some(HeapProfileWindow {
+            start_ns: 10,
+            end_ns: 20,
+        });
+        let key = StackKey {
+            trace,
+            page: 100,
+            window,
+            upid: Some(7),
+            kind: AdvancedMemoryKind::Native,
+            row: 2,
+        };
+        assert!(key.matches_page(trace, 100, window, Some(7), AdvancedMemoryKind::Native, 3));
+        for stale in [
+            StackKey {
+                trace: SourceDigest::from_bytes([2; 32]),
+                ..key
+            },
+            StackKey { page: 0, ..key },
+            StackKey {
+                window: None,
+                ..key
+            },
+            StackKey { upid: None, ..key },
+            StackKey {
+                kind: AdvancedMemoryKind::Art,
+                ..key
+            },
+            StackKey { row: 3, ..key },
+        ] {
+            assert!(!stale.matches_page(
+                trace,
+                100,
+                window,
+                Some(7),
+                AdvancedMemoryKind::Native,
+                3
+            ));
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn signed_bytes_preserve_negative_net_deltas_and_minimum_integer() {
+        assert_eq!(allocation_bytes(0), "0 B");
+        assert_eq!(allocation_bytes(1024), "1.0 KiB");
+        assert_eq!(allocation_bytes(-1024), "-1.0 KiB");
+        assert!(allocation_bytes(i64::MIN).starts_with('-'));
+    }
+
+    #[::core::prelude::v1::test]
+    fn allocation_workspace_separates_hotspots_from_stack_details() {
+        let source = include_str!("callstack.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap();
+        let workspace = source
+            .split_once("fn render_allocation_workspace(")
+            .unwrap()
+            .1;
+        assert!(workspace.contains("h_resizable("));
+        assert!(workspace.contains("\"allocation-hotspot-rows\""));
+        assert!(workspace.contains("\"allocation-stack-details\""));
+        assert!(workspace.contains("allocation_selection(data, kind)"));
+        let row = source
+            .split_once("fn allocation_hotspot_row(")
+            .unwrap()
+            .1
+            .split_once("fn heap_stack_detail(")
+            .unwrap()
+            .0;
+        assert!(!row.contains("heap_stack_detail"));
+        assert!(row.contains("show_heap_stack(key, cx)"));
+        assert!(row.contains("row.allocated_bytes"));
+        assert!(row.contains("row.sample_rows"));
+    }
 
     #[::core::prelude::v1::test]
     fn art_frame_mapping_needs_exact_installed_apk_or_dex_entry() {

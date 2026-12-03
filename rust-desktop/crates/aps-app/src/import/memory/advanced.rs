@@ -2,6 +2,7 @@
 //! from Java snapshot tabs: a heapprofd trace is never published as an HPROF.
 use super::super::*;
 use super::{capture::transport, state::MemoryViewMode, widgets::toolbar_button};
+mod analysis_view;
 mod callstack;
 mod impact;
 use crate::import_timing::ImportTiming;
@@ -69,6 +70,7 @@ pub(super) struct HeapDataset {
     pub session: Arc<TraceSession>,
     pub page: HeapProfilePage,
     pub pid: Option<u32>,
+    analysis: Result<Arc<aps_perfetto::heap_profile::AllocationAnalysis>, String>,
     bounds: Option<HeapProfileWindow>,
     upid: Option<u64>,
     import_timing: ImportTiming,
@@ -101,6 +103,7 @@ pub(in crate::import) struct AdvancedMemoryUi {
     /// Keeps the thumbnail gallery at the top for every newly captured dump.
     bitmap_scroll: ScrollHandle,
     stack: callstack::StackUi,
+    analysis_ui: analysis_view::AnalysisUi,
 }
 impl AdvancedMemoryUi {
     fn heap(&self, kind: AdvancedMemoryKind) -> Option<&Arc<HeapDataset>> {
@@ -152,11 +155,16 @@ fn load_trace(
     let page = session
         .heap_profile(kind.profile(), pid, 0, 100, cancel)
         .map_err(|e| UiText::from(e.to_string()))?;
+    let analysis = session
+        .heap_allocation_analysis(kind.profile(), pid, None, None, cancel)
+        .map(Arc::new)
+        .map_err(|e| e.to_string());
     Ok(HeapDataset {
         path,
         session,
         page,
         pid,
+        analysis,
         bounds,
         upid: None,
         import_timing: ImportTiming::completed(started),
@@ -195,6 +203,17 @@ enum Loaded {
 }
 
 impl ImportWorkspace {
+    #[cfg(debug_assertions)]
+    pub(in crate::import) fn allocation_debug_open(&mut self, cx: &mut Context<Self>) {
+        if let Some(path) = std::env::var_os("APS_ALLOCATION_TRACE") {
+            let kind = if std::env::var("APS_ALLOCATION_KIND").as_deref() == Ok("art") {
+                AdvancedMemoryKind::Art
+            } else {
+                AdvancedMemoryKind::Native
+            };
+            self.open_advanced_memory(PathBuf::from(path), kind, cx);
+        }
+    }
     pub(in crate::import) fn advanced_memory_import_duration_text(&self) -> Option<String> {
         let timing = match self.memory_state.view_mode {
             MemoryViewMode::NativeHeap => self
@@ -464,6 +483,7 @@ impl ImportWorkspace {
             Ok(Loaded::Heap(data)) => {
                 self.memory_capture.in_progress = false;
                 self.memory_advanced.stack.invalidate(kind);
+                self.memory_advanced.analysis_ui.invalidate();
                 if kind == AdvancedMemoryKind::Art {
                     self.memory_advanced.art = Some(Arc::new(data));
                 } else {
@@ -617,6 +637,7 @@ impl ImportWorkspace {
         let Some(data) = self.memory_advanced.heap(kind).cloned() else {
             return;
         };
+        self.memory_advanced.analysis_ui.invalidate();
         self.cancel.cancel();
         self.cancel = CancellationToken::new();
         self.generation += 1;
@@ -626,7 +647,7 @@ impl ImportWorkspace {
         self.error = None;
         let task_data = data.clone();
         let work = cx.background_executor().spawn(async move {
-            task_data.session.heap_profile_in_window(
+            let page = task_data.session.heap_profile_in_window(
                 kind.profile(),
                 task_data.pid,
                 upid,
@@ -634,7 +655,17 @@ impl ImportWorkspace {
                 offset,
                 100,
                 &cancel,
-            )
+            )?;
+            let analysis = if task_data.upid == upid && task_data.page.window == window {
+                task_data.analysis.clone()
+            } else {
+                task_data
+                    .session
+                    .heap_allocation_analysis(kind.profile(), task_data.pid, upid, window, &cancel)
+                    .map(Arc::new)
+                    .map_err(|e| e.to_string())
+            };
+            Ok::<_, aps_perfetto::PerfettoError>((page, analysis))
         });
         cx.spawn(async move |this, cx| {
             let result = work.await;
@@ -644,13 +675,14 @@ impl ImportWorkspace {
                 }
                 this.busy = false;
                 match result {
-                    Ok(page) => {
+                    Ok((page, analysis)) => {
                         this.memory_advanced.stack.invalidate(kind);
                         let next = Arc::new(HeapDataset {
                             path: data.path.clone(),
                             session: data.session.clone(),
                             page,
                             pid: data.pid,
+                            analysis,
                             bounds: data.bounds,
                             upid,
                             import_timing: data.import_timing,
@@ -763,9 +795,13 @@ impl ImportWorkspace {
     ) -> AnyElement {
         let language = self.language;
         let data = self.memory_advanced.heap(kind).cloned();
+        let mut actions = self.advanced_actions(kind, colors, cx);
+        if let Some(data) = &data {
+            actions = actions.child(self.allocation_trace_details(data, colors));
+        }
         let mut page = studio::page_fill(colors)
             .id("memory-advanced-heap")
-            .child(self.advanced_actions(kind, colors, cx))
+            .child(actions)
             .child(studio::supporting(
                 language.text(if kind == AdvancedMemoryKind::Art {
                     TextKey::MemoryLiveArtBoundary
@@ -775,83 +811,65 @@ impl ImportWorkspace {
                 colors,
             ));
         if let Some(data) = data {
-            page = page.child(studio::supporting(
-                format!("SHA-256: {}", data.page.source_digest.to_hex()),
-                colors,
-            ));
-            if let Some(capture) = &data._capture {
-                page = page
-                    .child(studio::supporting(
-                        self.language.format(
-                            TextKey::MemoryLiveTarget,
-                            &[
-                                ("process", &capture.target.process_name),
-                                ("pid", &capture.target.pid),
-                                ("serial", &capture.target.serial),
-                            ],
-                        ),
-                        colors,
-                    ))
-                    .child(studio::supporting(
-                        format!(
-                            "boot {} · start {} · API {}",
-                            capture.boot_id, capture.start_ticks, capture.sdk
-                        ),
-                        colors,
-                    ));
-            }
             page = page.child(self.heap_window_controls(kind, &data, window, colors, cx));
-            let mut table = div()
-                .id("heap-profile-rows")
-                .flex_1()
-                .min_h_0()
-                .overflow_y_scrollbar()
-                .flex()
-                .flex_col()
-                .gap_1();
-            table = table.child(studio::supporting(
-                language.text(TextKey::MemoryLiveHeapColumns),
-                colors,
-            ));
-            if data.page.rows.is_empty() {
-                table = table.child(studio::supporting(
-                    language.text(TextKey::MemoryLiveNoSamples),
-                    colors,
-                ));
-            }
-            for (index, row) in data.page.rows.iter().enumerate() {
-                table = table.child(self.heap_stack_row(kind, &data, index, row, colors, cx));
-            }
+            page = page.child(self.allocation_analysis_controls(kind, &data, colors, cx));
+            let table = self.render_allocation_analysis(kind, &data, colors, cx);
             let offset = data.page.offset;
-            page = page.child(table).child(
-                div()
-                    .flex()
-                    .gap_1()
-                    .child(
-                        toolbar_button(
-                            "heap-profile-prev",
-                            language.text(TextKey::CommonPrevious),
-                            !self.busy && offset > 0,
-                            false,
-                            colors,
+            page = page.child(table);
+            if self.allocation_hotspots_visible() {
+                page = page.child(
+                    div()
+                        .flex()
+                        .flex_wrap()
+                        .items_center()
+                        .gap_1()
+                        .child(
+                            toolbar_button(
+                                "heap-profile-prev",
+                                language.text(TextKey::CommonPrevious),
+                                !self.busy && offset > 0,
+                                false,
+                                colors,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.page_advanced_memory(kind, offset.saturating_sub(100), cx)
+                                },
+                            )),
                         )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.page_advanced_memory(kind, offset.saturating_sub(100), cx)
-                        })),
-                    )
-                    .child(
-                        toolbar_button(
-                            "heap-profile-next",
-                            language.text(TextKey::CommonNext),
-                            !self.busy && data.page.has_more,
-                            false,
-                            colors,
+                        .child(
+                            toolbar_button(
+                                "heap-profile-next",
+                                language.text(TextKey::CommonNext),
+                                !self.busy && data.page.has_more,
+                                false,
+                                colors,
+                            )
+                            .on_click(cx.listener(
+                                move |this, _, _, cx| {
+                                    this.page_advanced_memory(kind, offset + 100, cx)
+                                },
+                            )),
                         )
-                        .on_click(cx.listener(move |this, _, _, cx| {
-                            this.page_advanced_memory(kind, offset + 100, cx)
-                        })),
-                    ),
-            );
+                        .child(studio::supporting(
+                            language.format(
+                                TextKey::MemoryAllocationPage,
+                                &[
+                                    (
+                                        "start",
+                                        &(if data.page.rows.is_empty() {
+                                            0
+                                        } else {
+                                            offset + 1
+                                        }),
+                                    ),
+                                    ("end", &(offset + data.page.rows.len())),
+                                ],
+                            ),
+                            colors,
+                        )),
+                );
+            }
         } else {
             page = page.child(studio::supporting(
                 language.text(TextKey::MemoryLiveNoSamples),

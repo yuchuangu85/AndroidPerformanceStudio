@@ -1416,6 +1416,13 @@ impl Studio {
         // Debug-only verification seam: starts on a route without driving the
         // native navigation, so menu/toolbar checks run headlessly.
         #[cfg(debug_assertions)]
+        if std::env::var_os("APS_ALLOCATION_TRACE").is_some() {
+            if let Some(memory) = studio.imports.get(&Destination::Memory) {
+                memory.update(cx, |memory, cx| memory.open_debug_allocation(cx));
+                studio.set_destination(Destination::Memory, cx);
+            }
+        }
+        #[cfg(debug_assertions)]
         if let Some(route) = std::env::var_os("APS_RUST_OPEN_ROUTE") {
             let route = route.to_string_lossy().to_ascii_lowercase();
             if let Some(destination) = debug_route_destination(&route) {

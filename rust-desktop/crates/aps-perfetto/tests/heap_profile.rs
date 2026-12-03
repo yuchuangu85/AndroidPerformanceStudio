@@ -31,6 +31,9 @@ fn msg(out: &mut Vec<u8>, id: u64, fields: impl FnOnce(&mut Vec<u8>)) {
 }
 
 fn trace(add_rate_deltas: bool, buffer_overrun: bool) -> Vec<u8> {
+    trace_with_sites(add_rate_deltas, buffer_overrun, 0)
+}
+fn trace_with_sites(add_rate_deltas: bool, buffer_overrun: bool, extra_sites: u64) -> Vec<u8> {
     let mut trace = Vec::new();
     msg(&mut trace, 1, |packet| {
         msg(packet, 6, |snapshot| {
@@ -91,6 +94,18 @@ fn trace(add_rate_deltas: bool, buffer_overrun: bool) -> Vec<u8> {
                     int(callstack, 2, leaf);
                 });
             }
+            for id in 10..10 + extra_sites {
+                msg(profile, 2, |frame| {
+                    int(frame, 1, id);
+                    int(frame, 2, 3);
+                    int(frame, 3, 1);
+                    int(frame, 4, 0x1000 + id * 16);
+                });
+                msg(profile, 3, |stack| {
+                    int(stack, 1, id);
+                    int(stack, 2, id);
+                });
+            }
             let mut samples = vec![
                 ("com.android.art", 100, 1, 1, 100, 0),
                 ("com.android.art", 100, 2, 1, 200, 0),
@@ -109,6 +124,9 @@ fn trace(add_rate_deltas: bool, buffer_overrun: bool) -> Vec<u8> {
                 ]);
             } else {
                 samples.push(("custom", 100, 3, 1, 60, 0));
+            }
+            for id in 10..10 + extra_sites {
+                samples.push(("com.android.art", 400, id, 1, 16, 0));
             }
             for (heap, ts, id, count, sized, freed) in samples {
                 msg(profile, 5, |dump| {
@@ -157,6 +175,142 @@ fn pinned_repository() -> Option<std::path::PathBuf> {
         return None;
     }
     Some(repository)
+}
+
+#[test]
+fn allocation_analysis_uses_full_scope_and_keeps_shared_leaf_paths_separate() {
+    let Some(repository) = pinned_repository() else {
+        return;
+    };
+    let cancel = CancellationToken::new();
+    let root = TempWorkspace::create(&std::env::temp_dir()).unwrap();
+    let path = root.path().join("analysis.pftrace");
+    std::fs::write(&path, trace(false, false)).unwrap();
+    if let Some(destination) = std::env::var_os("APS_ALLOCATION_TEST_TRACE") {
+        std::fs::OpenOptions::new()
+            .create_new(true)
+            .write(true)
+            .open(destination)
+            .and_then(|mut file| std::io::Write::write_all(&mut file, &trace(false, false)))
+            .unwrap();
+    }
+    let session = TraceSession::open(
+        TraceProcessor::from_repository(&repository, &cancel).unwrap(),
+        &path,
+        &cancel,
+    )
+    .unwrap();
+    let a = session
+        .heap_allocation_analysis(HeapProfileKind::Art, Some(53), None, None, &cancel)
+        .unwrap();
+    assert_eq!(a.metrics.allocated_bytes, 500);
+    assert_eq!(a.metrics.allocated_count, 3);
+    assert!(!a.tree_incomplete, "{a:?}");
+    assert!(!a.detected_loss);
+    assert_eq!(
+        a.nodes
+            .iter()
+            .filter(|n| n.depth == 0)
+            .map(|n| n.bytes)
+            .sum::<u64>(),
+        500
+    );
+    let leaves: Vec<_> = a.nodes.iter().filter(|n| n.self_bytes > 0).collect();
+    assert_eq!(leaves.len(), 2);
+    assert_ne!(leaves[0].parent, leaves[1].parent);
+    assert_eq!(a.snapshots.len(), 2);
+    assert_eq!(
+        a.snapshots
+            .iter()
+            .map(|s| s.metrics.allocated_bytes)
+            .sum::<u64>(),
+        500
+    );
+    let subset = session
+        .heap_allocation_analysis(
+            HeapProfileKind::Art,
+            Some(53),
+            None,
+            Some(HeapProfileWindow {
+                start_ns: 200,
+                end_ns: 201,
+            }),
+            &cancel,
+        )
+        .unwrap();
+    assert_eq!(subset.metrics.allocated_bytes, 200);
+    assert_eq!(subset.snapshots.len(), 1);
+    let native = session
+        .heap_allocation_analysis(HeapProfileKind::Native, Some(53), None, None, &cancel)
+        .unwrap();
+    assert_eq!(
+        native.nodes.iter().filter(|n| n.depth == 0).count(),
+        2,
+        "different heaps must stay separate"
+    );
+    cancel.cancel();
+    assert_eq!(
+        session
+            .heap_allocation_analysis(HeapProfileKind::Art, None, None, None, &cancel)
+            .unwrap_err(),
+        PerfettoError::Cancelled
+    );
+}
+
+#[test]
+fn allocation_analysis_marks_loss_and_refuses_a_partial_tree() {
+    let Some(repository) = pinned_repository() else {
+        return;
+    };
+    let cancel = CancellationToken::new();
+    let root = TempWorkspace::create(&std::env::temp_dir()).unwrap();
+    let path = root.path().join("loss.pftrace");
+    std::fs::write(&path, trace(true, true)).unwrap();
+    let session = TraceSession::open(
+        TraceProcessor::from_repository(&repository, &cancel).unwrap(),
+        &path,
+        &cancel,
+    )
+    .unwrap();
+    let report = session
+        .heap_allocation_analysis(HeapProfileKind::Native, Some(53), None, None, &cancel)
+        .unwrap();
+    assert!(report.detected_loss);
+    assert!(report.metrics.allocated_bytes > 0);
+    assert!(
+        session
+            .heap_allocation_analysis(HeapProfileKind::Art, None, Some(0), None, &cancel)
+            .is_err()
+    );
+    assert!(
+        session
+            .heap_allocation_analysis(
+                HeapProfileKind::Art,
+                None,
+                None,
+                Some(HeapProfileWindow {
+                    start_ns: 20,
+                    end_ns: 10
+                }),
+                &cancel
+            )
+            .is_err()
+    );
+    let budget = root.path().join("budget.pftrace");
+    let recorded = trace_with_sites(false, false, 4100);
+    std::fs::write(&budget, recorded).unwrap();
+    let session = TraceSession::open(
+        TraceProcessor::from_repository(&repository, &cancel).unwrap(),
+        &budget,
+        &cancel,
+    )
+    .unwrap();
+    let limited = session
+        .heap_allocation_analysis(HeapProfileKind::Art, None, None, None, &cancel)
+        .unwrap();
+    assert!(limited.tree_incomplete, "{limited:?}");
+    assert!(limited.nodes.is_empty());
+    assert!(limited.metrics.allocated_bytes > 0);
 }
 
 #[test]

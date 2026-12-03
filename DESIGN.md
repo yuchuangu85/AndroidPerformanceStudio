@@ -1364,6 +1364,43 @@ client (GPUI's default is a null client), so any provider request failed with
 - Verify exhaustive task/view membership, contextual capture/cancel ownership,
   source selection, locale completeness, memory regressions and native layout.
 
+### Allocation Investigation Workspace (2026-12-03)
+
+- Native and ART results use a dense hotspot table and a resizable call-stack
+  detail pane, not one expanding card per callsite. Each pane scrolls separately.
+  Keep table headers fixed, units readable and numeric columns right-aligned.
+- Preserve the existing bounded, allocated-bytes-descending query and pagination.
+  Do not infer whole-trace totals or percentages from the current page. Native
+  net deltas retain their signs and are not labelled retained or live memory.
+- Selecting a row loads the existing verified stack identity, with root/leaf
+  order, ELF loading, coverage and source navigation intact. Changing the trace,
+  page, process, kind or observation window invalidates selection and stale work.
+- Trace hashes, capture identity and raw frame addresses belong in evidence
+  popovers with copy support. Method/function names are primary, module and
+  verification state secondary. Existing data limitations stay explicit.
+- Reuse Memory typography, table surfaces and GPUI resizable panels. No new
+  dependencies, capture modes, fake timeline or flamegraph from a partial page.
+- Acceptance: selection identity tests, stack/source regressions, signed byte
+  formatting, empty/loading/error states and native split-pane layout checks.
+- Add full-filter allocation metrics and dump observations independent of the
+  100-row hotspot page. Call trees use callsite ancestry under exact UPID/heap
+  scopes, with inclusive and self bytes. Flame width is positive allocated
+  bytes, not duration; click zooms and Reset restores the scope. Missing ancestry,
+  excessive depth or the 4096-node budget disables the tree instead of plotting
+  a partial page as a complete profile. Dump observations cap at 512 with notice.
+- System Impact uses the same trace digest, UPID and observation window for
+  dump markers, GC activity, main-thread running/runnable intervals and completed
+  actual Surface frames. Labels use relative milliseconds on a shared axis.
+  Frame durations are not clipped, pooled into P95, or inferred from doFrame;
+  missing probes, known loss, open frames and per-lane event caps stay explicit.
+- New heap captures include the existing process/ftrace context and FrameTimeline
+  source in the same recording. This adds overhead; availability is platform
+  dependent and must not turn absence into zero. No device acceptance is implied
+  by fixture tests. Source replacement and scope changes invalidate pending work.
+- Full managed allocation recording remains a separate future, debug-only
+  product decision after a concrete per-object need and coverage/overhead gates.
+  The existing JVMTI Lab remains experimental; no Full product button is enabled.
+
 ### Live Memory Comparison (2026-11-25)
 
 - Device/process selector groups share an equal-width horizontal row. Preserve

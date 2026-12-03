@@ -32,10 +32,12 @@ pub enum ImpactKind {
     LockWait,
     OtherWait,
     SystemIo,
+    MainRunning,
+    ActualFrame,
 }
 
 impl ImpactKind {
-    const ALL: [Self; 9] = [
+    const ALL: [Self; 11] = [
         Self::GarbageCollection,
         Self::ProcessReclaim,
         Self::SystemReclaim,
@@ -45,6 +47,8 @@ impl ImpactKind {
         Self::LockWait,
         Self::OtherWait,
         Self::SystemIo,
+        Self::MainRunning,
+        Self::ActualFrame,
     ];
 }
 
@@ -59,6 +63,8 @@ pub enum ImpactCoverage {
     Observed,
     /// The per-signal row budget was exceeded.
     Truncated,
+    /// Recorded events remain visible, but known loss/open frames block completeness.
+    Incomplete,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -189,7 +195,30 @@ impl TraceSession {
                 cancel,
             )?
             .rows;
-        decode_report(self.digest, upid, start_ns, end_ns, rows)
+        let mut report = decode_report(self.digest, upid, start_ns, end_ns, rows)?;
+        let quality=self.run_sql(&format!("SELECT
+          EXISTS(SELECT 1 FROM stats WHERE value>0 AND (
+            (name GLOB 'traced_buf_*' AND severity IN ('error','data_loss')) OR
+            name IN ('traced_buf_chunks_discarded','traced_buf_chunks_overwritten'))) AS buffer_loss,
+          EXISTS(SELECT 1 FROM stats WHERE value>0 AND
+            (name='systrace_parse_failure' OR (name GLOB 'ftrace_*' AND severity IN ('error','data_loss')))) AS ftrace_loss,
+          EXISTS(SELECT 1 FROM stats WHERE value>0 AND name='frame_timeline_event_parser_errors') OR
+          EXISTS(SELECT 1 FROM actual_frame_timeline_slice WHERE upid={upid} AND ts<{end_ns}
+            AND (dur<0 OR (dur=0 AND ts>={start_ns}))) AS frame_loss"),
+            &["buffer_loss","ftrace_loss","frame_loss"],1,cancel)?;
+        let quality = quality.rows.first().ok_or(PerfettoError::InvalidResult)?;
+        for signal in &mut report.signals {
+            let loss = number::<u8>(&quality[0])? != 0
+                || if signal.kind == ImpactKind::ActualFrame {
+                    number::<u8>(&quality[2])? != 0
+                } else {
+                    number::<u8>(&quality[1])? != 0
+                };
+            if loss {
+                signal.coverage = ImpactCoverage::Incomplete;
+            }
+        }
+        Ok(report)
     }
 }
 

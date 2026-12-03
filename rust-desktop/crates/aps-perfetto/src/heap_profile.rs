@@ -2,6 +2,8 @@
 //! positive allocation samples, not exact allocations, GC or retained objects.
 use super::*;
 use std::collections::HashSet;
+mod analysis;
+pub use analysis::*;
 
 pub const MAX_HEAP_STACK_FRAMES: usize = 128;
 const MAX_STACK_TEXT: usize = 1_024;

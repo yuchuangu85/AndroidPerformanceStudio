@@ -28,7 +28,7 @@ fn heap_config(pid: u32, kind: HeapProfileKind) -> String {
         HeapProfileKind::Art => "heaps: \"com.android.art\"",
     };
     format!(
-        "buffers {{ size_kb: 8192 }}\n\
+        "{IMPACT_CONFIG}\n\
          data_sources {{ config {{ name: \"android.heapprofd\" target_buffer: 0 \
          heapprofd_config {{ sampling_interval_bytes: 4096 pid: {pid} {heaps} \
          continuous_dump_config {{ dump_interval_ms: 1000 }} }} }} }}\n"
@@ -200,6 +200,7 @@ data_sources { config { name: "linux.ftrace" ftrace_config {
   ftrace_events: "block/block_rq_issue"
   ftrace_events: "block/block_rq_complete"
 } } }
+data_sources { config { name: "android.surfaceflinger.frametimeline" } }
 "#;
 
 #[cfg(test)]
@@ -216,6 +217,9 @@ mod tests {
         assert!(!config.contains("process_cmdline"));
         assert!(!config.contains("duration_ms"));
         assert!(!config.contains("max_file_size_bytes"));
+        assert!(config.contains("sched/sched_switch"));
+        assert!(config.contains("atrace_categories: \"dalvik\""));
+        assert!(config.contains("android.surfaceflinger.frametimeline"));
     }
 
     #[test]

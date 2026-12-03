@@ -58,6 +58,11 @@ fn one_trace_window_keeps_process_and_machine_evidence_distinct() {
     assert_eq!(spans(lane(ImpactKind::Runnable)), vec![(105, 120)]);
     assert_eq!(spans(lane(ImpactKind::LockWait)), vec![(121, 124)]);
     assert_eq!(spans(lane(ImpactKind::IoWait)), vec![(126, 128)]);
+    assert_eq!(spans(lane(ImpactKind::MainRunning)), vec![(120, 126)]);
+    assert_eq!(
+        lane(ImpactKind::ActualFrame).coverage,
+        ImpactCoverage::Unavailable
+    );
     let runnable = &lane(ImpactKind::Runnable).events[0];
     assert!(runnable.overlaps(&lane(ImpactKind::GarbageCollection).events[0]));
     assert!(runnable.overlaps(&lane(ImpactKind::PageFault).events[0]));
