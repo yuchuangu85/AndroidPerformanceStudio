@@ -111,6 +111,13 @@ fn render(
         Esc(language.text(TextKey::MemoryCompareReportElapsed)),
         Time(elapsed)
     )?;
+    for key in [
+        TextKey::MemoryCompareObservationNote,
+        TextKey::MemoryCompareTimingNote,
+        TextKey::MemoryCompareMetricNote,
+    ] {
+        write!(html, "<p>{}</p>", Esc(language.text(key)))?;
+    }
     write!(
         html,
         r##"<section id="devices"><h2>{devices}</h2><div class="table"><table><thead><tr><th>{}</th><th>PID</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th></tr></thead><tbody>"##,
@@ -148,7 +155,11 @@ fn render(
             Esc(series.error.as_deref().unwrap_or("—"))
         )?;
     }
-    html.write_str("</tbody></table></div></section>")?;
+    html.write_str("</tbody></table></div>")?;
+    for (index, series) in session.series.iter().enumerate() {
+        render_attempts(html, index, series, language)?;
+    }
+    html.write_str("</section>")?;
 
     let first = elapsed.saturating_sub(HISTORY_WINDOW);
     let window = first..=elapsed;
@@ -228,6 +239,68 @@ fn render(
         html.write_str("</details>")?;
     }
     html.write_str("</div></div></section></main></div></body></html>")
+}
+
+/// Keep each device's actual observation interval; shared chart positions are
+/// not a claim that separate devices were sampled simultaneously.
+fn render_attempts(
+    html: &mut BoundedHtml,
+    index: usize,
+    series: &Series,
+    language: Language,
+) -> fmt::Result {
+    write!(
+        html,
+        "<details class=\"attempt-evidence\"><summary>{}{} · {}</summary>",
+        Swatch(index),
+        Esc(&series.target.device_name),
+        Esc(language.text(TextKey::MemoryCompareReportAttempts)),
+    )?;
+    match &series.identity {
+        Some(identity) => write!(
+            html,
+            "<dl><dt>{}</dt><dd>{}</dd><dt>PID</dt><dd>{}</dd><dt>boot_id</dt><dd>{}</dd><dt>start_ticks</dt><dd>{}</dd></dl>",
+            Esc(language.text(TextKey::MemoryCompareReportDevice)),
+            Esc(&identity.serial),
+            identity.pid,
+            Esc(&identity.boot_id),
+            identity.start_ticks,
+        )?,
+        None => write!(
+            html,
+            "<p>{}</p>",
+            Esc(language.text(TextKey::MemoryCompareIdentityUnverified))
+        )?,
+    }
+    if series.ended {
+        write!(
+            html,
+            "<p>{}</p>",
+            Esc(language.text(TextKey::MemoryCompareSegmentEnded))
+        )?;
+    }
+    if !series.samples.is_empty() {
+        write!(
+            html,
+            "<div class=\"table\"><table><thead><tr><th>{}</th><th>{}</th><th>{}</th><th>{}</th></tr></thead><tbody>",
+            Esc(language.text(TextKey::MemoryCompareReportAttemptStart)),
+            Esc(language.text(TextKey::MemoryCompareReportAttemptEnd)),
+            Esc(language.text(TextKey::MemoryCompareReportAttemptDuration)),
+            Esc(language.text(TextKey::MemoryCompareReportAttemptError)),
+        )?;
+        for sample in &series.samples {
+            write!(
+                html,
+                "<tr><td>{}</td><td>{}</td><td>{}</td><td>{}</td></tr>",
+                Time(sample.started),
+                Time(sample.elapsed),
+                Time(sample.duration()),
+                Esc(sample.error.as_deref().unwrap_or("—")),
+            )?;
+        }
+        html.write_str("</tbody></table></div>")?;
+    }
+    html.write_str("</details>")
 }
 
 fn window_samples<'a>(
@@ -531,7 +604,9 @@ mod tests {
 
     fn sample(seconds: u64, metrics: Option<BTreeMap<MetricKey, u64>>) -> TimedSample {
         TimedSample {
+            started: Duration::from_secs(seconds),
             elapsed: Duration::from_secs(seconds),
+            error: metrics.is_none().then(|| "Fixture failed attempt".into()),
             metrics,
         }
     }
@@ -590,6 +665,93 @@ mod tests {
         assert!(html.contains(Language::English.text(TextKey::MemoryCompareRunning)));
         assert!(html.contains("Raw meminfo preview truncated in this report."));
         assert!(!html.contains("界TAIL"));
+    }
+
+    #[test]
+    fn report_keeps_bound_identity_asynchronous_intervals_and_each_attempt_error() {
+        let mut session = session(2);
+        session.series[0].identity = Some(aps_memory::diagnosis::DiagnosisProcess {
+            serial: "bound<&serial".into(),
+            pid: 42,
+            process_name: "com.example".into(),
+            package_name: "com.example".into(),
+            boot_id: "12345678-1234-1234-1234-123456789abc".into(),
+            start_ticks: 987_654,
+        });
+        session.series[0].samples.extend([
+            TimedSample {
+                started: Duration::from_millis(1_125),
+                elapsed: Duration::from_millis(9_250),
+                metrics: None,
+                error: Some("timeout <early>".into()),
+            },
+            TimedSample {
+                started: Duration::from_millis(9_350),
+                elapsed: Duration::from_millis(9_950),
+                metrics: Some(BTreeMap::new()),
+                error: None,
+            },
+        ]);
+        session.series[1].samples.push_back(TimedSample {
+            started: Duration::from_millis(1_500),
+            elapsed: Duration::from_millis(9_500),
+            metrics: None,
+            error: Some("identity changed & segment ended".into()),
+        });
+        session.series[1].ended = true;
+        session.series[1].error = Some("identity changed & segment ended".into());
+        let html = render_html(&session, Duration::from_secs(10), Language::English).unwrap();
+        assert_eq!(html.matches("class=\"attempt-evidence\"").count(), 2);
+        assert!(html.contains("bound&lt;&amp;serial"));
+        assert!(html.contains("12345678-1234-1234-1234-123456789abc"));
+        assert!(html.contains("start_ticks</dt><dd>987654"));
+        assert!(html.contains(
+            "<td>1.125 s</td><td>9.250 s</td><td>8.125 s</td><td>timeout &lt;early&gt;</td>"
+        ));
+        assert!(html.contains("<td>9.350 s</td><td>9.950 s</td><td>0.600 s</td><td>—</td>"));
+        assert!(html.contains("<td>1.500 s</td><td>9.500 s</td><td>8.000 s</td><td>identity changed &amp; segment ended</td>"));
+        assert!(html.contains("not synchronized device timestamps"));
+        assert!(html.contains("This observation segment has ended"));
+        assert!(html.contains("No verified process identity is bound."));
+        assert!(!html.contains("timeout <early>"));
+    }
+
+    #[test]
+    fn equal_category_names_keep_pss_rss_swap_and_heap_allocation_independent() {
+        let mut session = session(2);
+        let keys = ["PSS", "RSS", "Swap PSS", "Heap Alloc"].map(|measure| MetricKey {
+            section: MetricSection::Summary,
+            category: "Total".into(),
+            measure: measure.into(),
+            unit: MetricUnit::Kib,
+        });
+        session.series[0].samples.push_back(sample(
+            1,
+            Some(
+                keys.iter()
+                    .cloned()
+                    .enumerate()
+                    .map(|(i, key)| (key, (i as u64 + 1) * 1024))
+                    .collect(),
+            ),
+        ));
+        session.series[1]
+            .samples
+            .push_back(sample(1, Some(BTreeMap::from([(keys[0].clone(), 0)]))));
+        let html = render_html(&session, Duration::from_secs(2), Language::English).unwrap();
+        assert_eq!(html.matches("<svg ").count(), 4);
+        for measure in ["PSS", "RSS", "Swap PSS", "Heap Alloc"] {
+            assert!(html.contains(&format!("<h3>Total / {measure} ")));
+        }
+        assert!(
+            html.contains("<td>0.00</td>"),
+            "reported zero stays a value"
+        );
+        assert!(
+            html.contains("<td>&mdash;</td>"),
+            "unreported measures stay unavailable"
+        );
+        assert!(html.contains("Do not add them together; missing fields are not zero."));
     }
 
     #[test]

@@ -1,6 +1,6 @@
 {
   "memory_compare_view": "实时对比",
-  "memory_compare_intro": "对比多台 Android 设备上正在运行的应用进程。离开此视图后仍会采样；点击停止以结束。",
+  "memory_compare_intro": "观测多台 Android 设备上正在运行的应用进程。离开此视图后仍会采样；点击停止以结束。",
   "memory_compare_refresh": "刷新设备与进程",
   "memory_compare_refreshing": "正在刷新…",
   "memory_compare_start": "开始对比",
@@ -63,5 +63,17 @@
   "memory_compare_report_latest_value": "最近记录值（已用时间）",
   "memory_compare_report_value_count": "有效指标样本",
   "memory_compare_selected_devices": "已在 {count} 台设备上选择进程。选满至少两台后，点击「开始对比」。",
-  "memory_compare_report_metric": "指标"
+  "memory_compare_report_metric": "指标",
+  "memory_compare_observation_note": "跨设备观测不形成优化收益结论。优化前后复测请使用场景诊断：同设备、同场景、匹配采集配置，并使用独立进程运行轮次。",
+  "memory_compare_timing_note": "时间为宿主会话相对时钟上的采集起止边界，不是设备同步时间。曲线按每次采集结束时间定位；跨设备对照时需保留采集区间偏差。",
+  "memory_compare_metric_note": "PSS、RSS、Swap PSS、Heap Alloc 与资源估算是独立统计口径，不能相加；缺失字段不表示零。",
+  "memory_compare_identity": "绑定进程：{serial} · PID {pid} · boot {boot} · 启动 tick {ticks}",
+  "memory_compare_identity_unverified": "尚未绑定可验证的进程身份。",
+  "memory_compare_segment_ended": "本观测段已结束。请停止、刷新目标后重新开始；不会自动跟随新进程。结束原因见本次错误。",
+  "memory_compare_attempt_time": "最近尝试：{start}–{end} 秒 · 耗时 {duration} 秒 · 结束于 {age} 秒前",
+  "memory_compare_report_attempts": "保留的采集尝试",
+  "memory_compare_report_attempt_start": "采集开始（宿主相对时间）",
+  "memory_compare_report_attempt_end": "采集结束（宿主相对时间）",
+  "memory_compare_report_attempt_duration": "采集耗时",
+  "memory_compare_report_attempt_error": "本次错误"
 }

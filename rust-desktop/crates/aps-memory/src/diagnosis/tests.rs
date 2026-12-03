@@ -260,6 +260,30 @@ fn rejects_pid_reuse_receipts_and_does_not_backfill_gaps() {
     assert_eq!(compare_runs(&[first], &[second]).unwrap().pss_kib, None);
 }
 
+#[test]
+fn formal_retest_rejects_cross_device_scene_sampling_and_nonindependent_runs() {
+    let before = complete("before", 42, 1, Some(100), Some(120));
+    let after = complete("after", 42, 2, Some(100), Some(100));
+    assert!(compare_runs(std::slice::from_ref(&before), std::slice::from_ref(&after)).is_ok());
+    for mismatch in ["device", "scene", "sampling", "instance", "incomplete"] {
+        let mut changed = after.clone();
+        match mismatch {
+            "device" => changed.process.serial = "other-device".into(),
+            "scene" => changed.scenario = "different scene".into(),
+            "sampling" => changed.sample_interval_ms = 1_000,
+            "instance" => changed.process.start_ticks = before.process.start_ticks,
+            "incomplete" => changed.state = DiagnosisState::Interrupted,
+            _ => unreachable!(),
+        }
+        assert!(
+            compare_runs(std::slice::from_ref(&before), &[changed]).is_err(),
+            "{mismatch}"
+        );
+    }
+    let missing = complete("missing", 42, 3, Some(100), None);
+    assert_eq!(compare_runs(&[before], &[missing]).unwrap().pss_kib, None);
+}
+
 #[cfg(unix)]
 #[test]
 fn rejects_world_readable_store_and_manifest() {

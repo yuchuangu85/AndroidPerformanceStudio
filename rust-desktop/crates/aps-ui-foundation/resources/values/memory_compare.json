@@ -1,6 +1,6 @@
 {
   "memory_compare_view": "Live comparison",
-  "memory_compare_intro": "Compare running app processes across Android devices. Sampling continues if you leave this view; use Stop to end it.",
+  "memory_compare_intro": "Observe running app processes across Android devices. Sampling continues if you leave this view; use Stop to end it.",
   "memory_compare_refresh": "Refresh devices and processes",
   "memory_compare_refreshing": "Refreshing…",
   "memory_compare_start": "Start comparison",
@@ -63,5 +63,17 @@
   "memory_compare_report_latest_value": "Latest recorded value (elapsed)",
   "memory_compare_report_value_count": "Samples with value",
   "memory_compare_selected_devices": "Processes selected on {count} devices. Select at least two, then click Start comparison.",
-  "memory_compare_report_metric": "Metric"
+  "memory_compare_report_metric": "Metric",
+  "memory_compare_observation_note": "Cross-device observation is not an optimization verdict. Use scenario diagnosis for before/after retests on the same device and scenario, with matching sampling configuration and independent process runs.",
+  "memory_compare_timing_note": "Times are collection start/end boundaries on the host-relative session clock, not synchronized device timestamps. Charts place each attempt at its collection end; retain the intervals when comparing devices.",
+  "memory_compare_metric_note": "PSS, RSS, Swap PSS, Heap Alloc and resource estimates are independent accounting measures. Do not add them together; missing fields are not zero.",
+  "memory_compare_identity": "Bound process: {serial} · PID {pid} · boot {boot} · start ticks {ticks}",
+  "memory_compare_identity_unverified": "No verified process identity is bound.",
+  "memory_compare_segment_ended": "This observation segment has ended. Stop, refresh targets and start again; a new process is never followed automatically. See the attempt error for the reason.",
+  "memory_compare_attempt_time": "Last attempt: {start}–{end} s · duration {duration} s · ended {age} s ago",
+  "memory_compare_report_attempts": "Retained collection attempts",
+  "memory_compare_report_attempt_start": "Collection start (host-relative)",
+  "memory_compare_report_attempt_end": "Collection end (host-relative)",
+  "memory_compare_report_attempt_duration": "Collection duration",
+  "memory_compare_report_attempt_error": "Attempt error"
 }

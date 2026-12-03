@@ -5,7 +5,9 @@ mod report;
 mod view;
 
 use super::ImportWorkspace;
+use super::capture::transport::{HeapCaptureTarget, diagnosis::DiagnosisProbe};
 use aps_adb::{AdbClient, AdbDevice, AdbLocator, AndroidApplicationProcess, validate_serial};
+use aps_memory::diagnosis::DiagnosisProcess;
 use aps_platform::{CancellationToken, ProcessRequest, ProcessRunner};
 use aps_ui_foundation::TextKey;
 use gpui_kit::*;
@@ -94,11 +96,19 @@ impl Session {
         self.stopped_at.unwrap_or_else(|| self.started.elapsed())
     }
 
-    fn record(&mut self, id: u64, index: usize, outcome: Result<MeminfoSample, String>) -> bool {
+    fn record(&mut self, id: u64, index: usize, observation: Observation) -> bool {
         if self.id != id || !self.running() {
             return false;
         }
-        self.series[index].record(self.started.elapsed(), outcome);
+        let Some(series) = self.series.get_mut(index) else {
+            return false;
+        };
+        if !series.record(observation) {
+            return false;
+        }
+        if self.series.iter().all(|series| series.ended) {
+            self.stop();
+        }
         true
     }
 
@@ -113,6 +123,8 @@ impl Session {
 #[derive(Clone)]
 struct Series {
     target: Target,
+    identity: Option<DiagnosisProcess>,
+    ended: bool,
     samples: VecDeque<TimedSample>,
     latest_raw: Option<String>,
     error: Option<String>,
@@ -120,8 +132,27 @@ struct Series {
 
 #[derive(Clone)]
 struct TimedSample {
+    /// Host-relative bounds of the verified observation, not delivery time or
+    /// synchronized device timestamps. Charts place each attempt at its end.
+    started: Duration,
     elapsed: Duration,
     metrics: Option<BTreeMap<MetricKey, u64>>,
+    error: Option<String>,
+}
+
+impl TimedSample {
+    fn duration(&self) -> Duration {
+        self.elapsed.saturating_sub(self.started)
+    }
+}
+
+struct Observation {
+    identity: Option<DiagnosisProcess>,
+    started: Duration,
+    elapsed: Duration,
+    /// Identity errors end the segment; a failed meminfo read surrounded by
+    /// valid identity observations is a recoverable gap, never a numeric zero.
+    outcome: Result<Result<MeminfoSample, String>, String>,
 }
 
 impl Series {
@@ -135,13 +166,52 @@ impl Series {
     fn new(target: Target) -> Self {
         Self {
             target,
+            identity: None,
+            ended: false,
             samples: VecDeque::new(),
             latest_raw: None,
             error: None,
         }
     }
 
-    fn record(&mut self, elapsed: Duration, outcome: Result<MeminfoSample, String>) {
+    fn record(&mut self, observation: Observation) -> bool {
+        if self.ended {
+            return false;
+        }
+        let Observation {
+            identity,
+            started,
+            elapsed,
+            mut outcome,
+        } = observation;
+        if started > elapsed
+            || self
+                .samples
+                .back()
+                .is_some_and(|last| started < last.elapsed)
+        {
+            outcome = Err("Invalid or overlapping observation interval; segment ended.".into());
+        } else if let Some(identity) = identity {
+            if identity.serial != self.target.serial
+                || identity.pid != self.target.pid
+                || identity.process_name != self.target.process_name
+                || identity.package_name != self.target.package_name
+                || identity.boot_id.is_empty()
+                || identity.start_ticks == 0
+                || self
+                    .identity
+                    .as_ref()
+                    .is_some_and(|frozen| frozen != &identity)
+            {
+                outcome = Err("Process identity changed; observation segment ended. Refresh targets and start again.".into());
+            } else if self.identity.is_none() {
+                self.identity = Some(identity);
+            }
+        } else if outcome.is_ok() {
+            outcome = Err("Process identity is unavailable; observation segment ended.".into());
+        }
+        self.ended = outcome.is_err();
+        let outcome = outcome.unwrap_or_else(Err);
         let metrics = match outcome {
             Ok(sample) => {
                 self.latest_raw = Some(sample.raw);
@@ -154,7 +224,12 @@ impl Series {
                 None
             }
         };
-        self.samples.push_back(TimedSample { elapsed, metrics });
+        self.samples.push_back(TimedSample {
+            started,
+            elapsed,
+            metrics,
+            error: self.error.clone(),
+        });
         let cutoff = elapsed.saturating_sub(HISTORY_WINDOW);
         while self.samples.len() > HISTORY_POINTS
             || self
@@ -164,6 +239,7 @@ impl Series {
         {
             self.samples.pop_front();
         }
+        true
     }
 }
 
@@ -339,31 +415,36 @@ impl ImportWorkspace {
             let executable = executable.clone();
             let cancel = cancel.clone();
             cx.spawn(async move |this, cx| {
+                let mut probe = None;
                 while !cancel.is_cancelled() {
                     let begun = Instant::now();
-                    let outcome = cx
-                        .background_executor()
-                        .spawn({
-                            let target = target.clone();
-                            let executable = executable.clone();
-                            let cancel = cancel.clone();
-                            async move { read_sample(&executable, &target, &cancel) }
-                        })
-                        .await;
+                    let (next_probe, observation) =
+                        cx.background_executor()
+                            .spawn({
+                                let target = target.clone();
+                                let executable = executable.clone();
+                                let cancel = cancel.clone();
+                                async move {
+                                    observe_target(&executable, &target, probe, started, &cancel)
+                                }
+                            })
+                            .await;
+                    probe = next_probe;
+                    let ended = observation.outcome.is_err();
                     let accepted = this
                         .update(cx, |this, cx| {
                             let accepted = this
                                 .memory_compare
                                 .session
                                 .as_mut()
-                                .is_some_and(|session| session.record(id, index, outcome));
+                                .is_some_and(|session| session.record(id, index, observation));
                             if accepted {
                                 cx.notify();
                             }
                             accepted
                         })
                         .unwrap_or(false);
-                    if !accepted {
+                    if !accepted || ended {
                         break;
                     }
                     // Devices are independent. A timeout must not delay other devices
@@ -637,6 +718,48 @@ fn summary_pss_breakdown(sample: &MeminfoSample) -> aps_memory::diagnosis::usage
     }
 }
 
+fn observe_target(
+    executable: &Path,
+    target: &Target,
+    probe: Option<DiagnosisProbe>,
+    session_started: Instant,
+    cancel: &CancellationToken,
+) -> (Option<DiagnosisProbe>, Observation) {
+    let started = session_started.elapsed();
+    let probe = probe.map_or_else(
+        || {
+            DiagnosisProbe::open_at(
+                HeapCaptureTarget {
+                    serial: target.serial.clone(),
+                    pid: target.pid,
+                    process_name: target.process_name.clone(),
+                    package_name: target.package_name.clone(),
+                },
+                executable.to_owned(),
+                cancel,
+            )
+        },
+        Ok,
+    );
+    let (probe, identity, outcome) = match probe {
+        Ok(probe) => {
+            let identity = Some(probe.process());
+            let outcome = probe.observe(cancel, || read_sample(executable, target, cancel));
+            (Some(probe), identity, outcome)
+        }
+        Err(error) => (None, None, Err(error)),
+    };
+    (
+        probe,
+        Observation {
+            identity,
+            started,
+            elapsed: session_started.elapsed(),
+            outcome,
+        },
+    )
+}
+
 fn sample_request(executable: &Path, target: &Target) -> Result<ProcessRequest, String> {
     validate_serial(&target.serial).map_err(|error| error.to_string())?;
     if target.pid == 0 {
@@ -701,6 +824,35 @@ mod tests {
             process_name: "com.example.app".into(),
             package_name: "com.example.app".into(),
         }
+    }
+
+    fn identity(target: &Target) -> DiagnosisProcess {
+        DiagnosisProcess {
+            serial: target.serial.clone(),
+            pid: target.pid,
+            process_name: target.process_name.clone(),
+            package_name: target.package_name.clone(),
+            boot_id: "12345678-1234-1234-1234-123456789abc".into(),
+            start_ticks: 123,
+        }
+    }
+
+    fn observation(
+        target: &Target,
+        elapsed: Duration,
+        outcome: Result<MeminfoSample, String>,
+    ) -> Observation {
+        Observation {
+            identity: Some(identity(target)),
+            started: elapsed,
+            elapsed,
+            outcome: Ok(outcome),
+        }
+    }
+
+    fn record(series: &mut Series, elapsed: Duration, outcome: Result<MeminfoSample, String>) {
+        let observation = observation(&series.target, elapsed, outcome);
+        assert!(series.record(observation));
     }
 
     fn row(serial: &str, pid: u32, name: &str) -> DeviceRow {
@@ -822,17 +974,20 @@ mod tests {
                 metrics: BTreeMap::new(),
             })
         };
-        first.record(Duration::ZERO, sample());
-        second.record(Duration::ZERO, sample());
-        first.record(POLL_INTERVAL, Err("device offline".into()));
+        record(&mut first, Duration::ZERO, sample());
+        record(&mut second, Duration::ZERO, sample());
+        record(&mut first, POLL_INTERVAL, Err("meminfo timed out".into()));
         assert!(first.samples.front().unwrap().metrics.is_some());
         assert!(first.samples.back().unwrap().metrics.is_none());
         assert!(first.latest_raw.is_none());
-        assert_eq!(first.error.as_deref(), Some("device offline"));
+        assert_eq!(first.error.as_deref(), Some("meminfo timed out"));
+        assert_eq!(first.samples.back().unwrap().error, first.error);
+        assert!(!first.ended, "a verified meminfo failure is only a gap");
         assert_eq!(second.latest_raw.as_deref(), Some("dumpsys"));
-        first.record(POLL_INTERVAL * 2, sample());
+        record(&mut first, POLL_INTERVAL * 2, sample());
         assert!(first.error.is_none());
         assert!(first.samples.back().unwrap().metrics.is_some());
+        assert_eq!(first.samples[1].error.as_deref(), Some("meminfo timed out"));
     }
 
     #[::core::prelude::v1::test]
@@ -844,11 +999,14 @@ mod tests {
             cancel: CancellationToken::new(),
             series: vec![Series::new(target("first", 42))],
         };
-        assert!(!session.record(1, 0, Err("old run".into())));
-        assert!(session.record(2, 0, Err("active run".into())));
+        let attempt =
+            |message: &str| observation(&target("first", 42), Duration::ZERO, Err(message.into()));
+        assert!(!session.record(1, 0, attempt("old run")));
+        assert!(!session.record(2, 99, attempt("invalid device")));
+        assert!(session.record(2, 0, attempt("active run")));
         session.stop();
         assert!(session.cancel.is_cancelled());
-        assert!(!session.record(2, 0, Err("stopped run".into())));
+        assert!(!session.record(2, 0, attempt("stopped run")));
         assert_eq!(session.series[0].samples.len(), 1);
         assert_eq!(session.series[0].error.as_deref(), Some("active run"));
     }
@@ -887,7 +1045,8 @@ mod tests {
         let mut series = Series::new(target("first", 42));
         assert_eq!(series.current_value(&key), None);
         for (seconds, value) in [(1, 123), (2, 456), (3, 0)] {
-            series.record(
+            record(
+                &mut series,
                 Duration::from_secs(seconds),
                 Ok(MeminfoSample {
                     metrics: BTreeMap::from([(key.clone(), value)]),
@@ -896,9 +1055,10 @@ mod tests {
             );
             assert_eq!(series.current_value(&key), Some(value));
         }
-        series.record(Duration::from_secs(4), Err("offline".into()));
+        record(&mut series, Duration::from_secs(4), Err("timeout".into()));
         assert_eq!(series.current_value(&key), None);
-        series.record(
+        record(
+            &mut series,
             Duration::from_secs(5),
             Ok(MeminfoSample {
                 metrics: BTreeMap::new(),
@@ -912,11 +1072,148 @@ mod tests {
     fn history_is_bounded_by_both_time_and_count() {
         let mut series = Series::new(target("device", 42));
         for tick in 0..(HISTORY_POINTS * 2) {
-            series.record(Duration::from_millis(tick as u64), Err("test".into()));
+            record(
+                &mut series,
+                Duration::from_millis(tick as u64),
+                Err("test".into()),
+            );
         }
         assert_eq!(series.samples.len(), HISTORY_POINTS);
-        series.record(HISTORY_WINDOW * 2, Err("test".into()));
+        record(&mut series, HISTORY_WINDOW * 2, Err("test".into()));
         assert_eq!(series.samples.len(), 1);
+    }
+
+    #[::core::prelude::v1::test]
+    fn a_changed_process_identity_permanently_ends_only_its_series() {
+        let original = target("first", 42);
+        let successful = || {
+            Ok(MeminfoSample {
+                raw: "verified".into(),
+                metrics: BTreeMap::new(),
+            })
+        };
+        for change in ["serial", "pid", "name", "package", "boot", "ticks"] {
+            let mut series = Series::new(original.clone());
+            record(&mut series, Duration::from_secs(1), successful());
+            let frozen = series.identity.clone();
+            let mut changed = observation(&original, Duration::from_secs(2), successful());
+            let process = changed.identity.as_mut().unwrap();
+            match change {
+                "serial" => process.serial = "second".into(),
+                "pid" => process.pid += 1,
+                "name" => process.process_name.push_str(":remote"),
+                "package" => process.package_name = "com.other".into(),
+                "boot" => process.boot_id = "12345678-1234-1234-1234-123456789abd".into(),
+                "ticks" => process.start_ticks += 1,
+                _ => unreachable!(),
+            }
+            assert!(series.record(changed), "{change}");
+            assert!(series.ended, "{change}");
+            assert_eq!(series.identity, frozen);
+            assert!(series.samples.back().unwrap().metrics.is_none());
+            assert!(series.samples.back().unwrap().error.is_some());
+            assert!(series.latest_raw.is_none());
+            assert!(!series.record(observation(&original, Duration::from_secs(3), successful())));
+            assert_eq!(series.samples.len(), 2, "ended series must never reconnect");
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn unverified_values_are_discarded_and_terminal_errors_are_not_recoverable_gaps() {
+        for bound in [true, false] {
+            let target = target("first", 42);
+            let mut series = Series::new(target.clone());
+            if bound {
+                record(
+                    &mut series,
+                    Duration::ZERO,
+                    Ok(MeminfoSample {
+                        raw: "old".into(),
+                        metrics: BTreeMap::new(),
+                    }),
+                );
+            }
+            let mut failure = observation(
+                &target,
+                Duration::from_secs(1),
+                Ok(MeminfoSample {
+                    raw: "unverified".into(),
+                    metrics: BTreeMap::new(),
+                }),
+            );
+            if bound {
+                failure.outcome = Err("identity access denied after reading meminfo".into());
+            } else {
+                failure.identity = None;
+            }
+            assert!(series.record(failure));
+            assert!(series.ended);
+            assert!(series.latest_raw.is_none());
+            assert!(series.samples.back().unwrap().metrics.is_none());
+            assert!(!series.record(observation(
+                &target,
+                Duration::from_secs(2),
+                Err("timeout".into())
+            )));
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn session_stops_only_after_every_observation_segment_has_ended() {
+        let mut session = Session {
+            id: 1,
+            started: Instant::now(),
+            stopped_at: None,
+            cancel: CancellationToken::new(),
+            series: vec![
+                Series::new(target("first", 42)),
+                Series::new(target("second", 42)),
+            ],
+        };
+        let terminal = |target: &Target| Observation {
+            identity: Some(identity(target)),
+            started: Duration::ZERO,
+            elapsed: Duration::ZERO,
+            outcome: Err("device rebooted".into()),
+        };
+        assert!(session.record(1, 0, terminal(&target("first", 42))));
+        assert!(session.running());
+        assert!(!session.cancel.is_cancelled());
+        assert!(!session.record(1, 0, terminal(&target("first", 42))));
+        assert!(session.record(1, 1, terminal(&target("second", 42))));
+        assert!(!session.running());
+        assert!(session.cancel.is_cancelled());
+    }
+
+    #[::core::prelude::v1::test]
+    fn records_worker_intervals_and_per_attempt_errors_without_erasing_time_skew() {
+        let mut session = Session {
+            id: 1,
+            started: Instant::now() - Duration::from_secs(60),
+            stopped_at: None,
+            cancel: CancellationToken::new(),
+            series: vec![
+                Series::new(target("first", 42)),
+                Series::new(target("second", 42)),
+            ],
+        };
+        for (index, start_ms, end_ms) in [(0, 1_000, 9_000), (1, 1_500, 2_000)] {
+            let mut attempt = observation(
+                &session.series[index].target,
+                Duration::from_millis(end_ms),
+                Err("meminfo timeout".into()),
+            );
+            attempt.started = Duration::from_millis(start_ms);
+            assert!(session.record(1, index, attempt));
+        }
+        let slow = session.series[0].samples.back().unwrap();
+        let fast = session.series[1].samples.back().unwrap();
+        assert_eq!(slow.duration(), Duration::from_secs(8));
+        assert_eq!(fast.duration(), Duration::from_millis(500));
+        assert_eq!(slow.elapsed - fast.elapsed, Duration::from_secs(7));
+        assert_eq!(slow.error.as_deref(), Some("meminfo timeout"));
+        assert!(slow.metrics.is_none());
+        assert!(fast.metrics.is_none());
     }
 }
 

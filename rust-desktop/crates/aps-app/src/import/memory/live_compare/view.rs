@@ -160,7 +160,15 @@ impl ImportWorkspace {
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap(px(metrics::CARD_GAP));
+            .gap(px(metrics::CARD_GAP))
+            .children(
+                [
+                    TextKey::MemoryCompareObservationNote,
+                    TextKey::MemoryCompareTimingNote,
+                    TextKey::MemoryCompareMetricNote,
+                ]
+                .map(|key| studio::supporting(language.text(key), colors).flex_shrink_0()),
+            );
         if let Some(error) = &state.discovery_error {
             content = content.child(studio::card(colors).flex_shrink_0().child(error_text(
                 language.format(TextKey::MemoryCompareRefreshFailed, &[("error", error)]),
@@ -569,24 +577,20 @@ fn series_card(
                 .child(series_label)
                 .child(actions),
         )
+        .child(studio::supporting(identity_label(series, language), colors))
         .child(studio::supporting(
             series.samples.back().map_or_else(
                 || language.text(TextKey::MemoryCompareWaiting).to_owned(),
-                |sample| {
-                    language.format(
-                        TextKey::MemoryCompareObserved,
-                        &[
-                            ("time", &elapsed_number(sample.elapsed)),
-                            (
-                                "age",
-                                &elapsed_number(elapsed.saturating_sub(sample.elapsed)),
-                            ),
-                        ],
-                    )
-                },
+                |sample| attempt_label(sample, elapsed, language),
             ),
             colors,
         ))
+        .when(series.ended, |card| {
+            card.child(error_text(
+                language.text(TextKey::MemoryCompareSegmentEnded).to_owned(),
+                colors,
+            ))
+        })
         .when_some(series.error.as_ref(), |card, error| {
             card.child(error_text(
                 language.format(TextKey::MemoryCompareSampleFailed, &[("error", error)]),
@@ -629,6 +633,48 @@ fn series_card(
             None => studio::supporting(language.text(TextKey::MemoryCompareUnavailable), colors),
         })
     })
+}
+
+fn identity_label(series: &Series, language: Language) -> String {
+    series.identity.as_ref().map_or_else(
+        || {
+            language
+                .text(TextKey::MemoryCompareIdentityUnverified)
+                .to_owned()
+        },
+        |identity| {
+            language.format(
+                TextKey::MemoryCompareIdentity,
+                &[
+                    ("serial", &identity.serial),
+                    ("pid", &identity.pid.to_string()),
+                    ("boot", &identity.boot_id),
+                    ("ticks", &identity.start_ticks.to_string()),
+                ],
+            )
+        },
+    )
+}
+
+fn attempt_label(sample: &super::TimedSample, elapsed: Duration, language: Language) -> String {
+    language.format(
+        TextKey::MemoryCompareAttemptTime,
+        &[
+            ("start", &format!("{:.3}", sample.started.as_secs_f64())),
+            ("end", &format!("{:.3}", sample.elapsed.as_secs_f64())),
+            (
+                "duration",
+                &format!("{:.3}", sample.duration().as_secs_f64()),
+            ),
+            (
+                "age",
+                &format!(
+                    "{:.3}",
+                    elapsed.saturating_sub(sample.elapsed).as_secs_f64()
+                ),
+            ),
+        ],
+    )
 }
 
 /// Always read the newest observation. Older successes must not become a
@@ -1100,6 +1146,59 @@ mod tests {
                 .all(|key| key.section == MetricSection::Summary
                     && key.category == "Total"
                     && key.unit == MetricUnit::Kib)
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn failed_attempt_labels_keep_the_actual_collection_interval() {
+        let sample = super::super::TimedSample {
+            started: Duration::from_millis(1_125),
+            elapsed: Duration::from_millis(9_250),
+            metrics: None,
+            error: Some("timeout".into()),
+        };
+        let label = attempt_label(&sample, Duration::from_millis(10_500), Language::English);
+        assert!(label.contains("1.125–9.250 s"));
+        assert!(label.contains("duration 8.125 s"));
+        assert!(label.contains("ended 1.250 s ago"));
+        let zh = attempt_label(
+            &sample,
+            Duration::from_millis(10_500),
+            Language::SimplifiedChinese,
+        );
+        assert!(zh.contains("1.125–9.250 秒"));
+        assert!(zh.contains("耗时 8.125 秒"));
+    }
+
+    #[::core::prelude::v1::test]
+    fn observation_help_preserves_clock_metric_and_retest_boundaries() {
+        let english = Language::English;
+        assert!(
+            english
+                .text(TextKey::MemoryCompareObservationNote)
+                .contains("same device and scenario")
+        );
+        assert!(
+            english
+                .text(TextKey::MemoryCompareObservationNote)
+                .contains("independent process runs")
+        );
+        assert!(
+            english
+                .text(TextKey::MemoryCompareTimingNote)
+                .contains("not synchronized device timestamps")
+        );
+        for metric in ["PSS", "RSS", "Swap PSS", "Heap Alloc", "resource estimates"] {
+            assert!(
+                english
+                    .text(TextKey::MemoryCompareMetricNote)
+                    .contains(metric)
+            );
+        }
+        assert!(
+            english
+                .text(TextKey::MemoryCompareMetricNote)
+                .contains("missing fields are not zero")
         );
     }
 }

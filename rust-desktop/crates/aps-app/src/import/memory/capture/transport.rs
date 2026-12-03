@@ -26,8 +26,8 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
-pub(in crate::import::memory) mod diagnosis;
 pub(in crate::import::memory) mod comprehensive;
+pub(in crate::import::memory) mod diagnosis;
 pub(in crate::import::memory) mod live_agent;
 mod trace;
 pub(in crate::import::memory) use trace::{CapturedTrace, capture_impact_trace, capture_trace};
@@ -382,6 +382,14 @@ fn capture_with_identity(
 }
 
 fn validate_target(target: &HeapCaptureTarget, root: &Path) -> Result<(), String> {
+    validate_process_target(target)?;
+    if !root.is_absolute() {
+        return Err("Heap capture requires an absolute application scratch directory.".into());
+    }
+    Ok(())
+}
+
+fn validate_process_target(target: &HeapCaptureTarget) -> Result<(), String> {
     validate_serial(&target.serial).map_err(|error| error.to_string())?;
     if target.pid == 0 || target.pid > i32::MAX as u32 {
         return Err("Select a valid running application PID before dumping its heap.".into());
@@ -412,9 +420,6 @@ fn validate_target(target: &HeapCaptureTarget, root: &Path) -> Result<(), String
             }))
     {
         return Err("Selected process name is invalid. Refresh the target selector.".into());
-    }
-    if !root.is_absolute() {
-        return Err("Heap capture requires an absolute application scratch directory.".into());
     }
     Ok(())
 }
@@ -556,7 +561,7 @@ fn verify_identity(
     cancel: &CancellationToken,
 ) -> Result<(), String> {
     if read_identity(executor, executable, target, cancel)? != *frozen {
-        return Err("Device rebooted or the selected process restarted/PID was reused during heap capture. Refresh the target selector and capture again.".into());
+        return Err("Device rebooted or the selected process restarted/PID was reused during observation. Refresh the target selector and start a new capture or observation.".into());
     }
     Ok(())
 }
