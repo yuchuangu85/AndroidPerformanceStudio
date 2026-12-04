@@ -473,12 +473,11 @@ fn reopen_projection(loaded: &LoadedRecording, id: u64) -> Session {
     }
 }
 
-pub(super) fn controls(
+pub(super) fn prepare_scenario(
     workspace: &mut ImportWorkspace,
     window: &mut Window,
-    colors: &crate::studio::StudioColors,
     cx: &mut Context<ImportWorkspace>,
-) -> Div {
+) -> Entity<InputState> {
     let language = workspace.language;
     let input = workspace
         .memory_compare
@@ -494,6 +493,17 @@ pub(super) fn controls(
     if let Some(scenario) = workspace.memory_compare.archive.restored_scenario.take() {
         input.update(cx, |input, cx| input.set_value(scenario, window, cx));
     }
+    input
+}
+
+pub(super) fn controls(
+    workspace: &ImportWorkspace,
+    section: MetricSection,
+    input: &Entity<InputState>,
+    colors: &crate::studio::StudioColors,
+    cx: &mut Context<ImportWorkspace>,
+) -> Div {
+    let language = workspace.language;
     let archive = &workspace.memory_compare.archive;
     let ready = !archive.busy && !workspace.memory_compare.running();
     let mut row = div()
@@ -504,7 +514,7 @@ pub(super) fn controls(
         .child(
             div()
                 .w(px(340.))
-                .child(Input::new(&input).disabled(archive.busy)),
+                .child(Input::new(input).disabled(archive.busy)),
         )
         .child(
             crate::studio::compact_text_button(
@@ -549,7 +559,9 @@ pub(super) fn controls(
         panel =
             panel.child(crate::studio::supporting(error.clone(), colors).text_color(colors.error));
     }
-    if let Some(loaded) = &archive.loaded {
+    if section != MetricSection::Detail
+        && let Some(loaded) = &archive.loaded
+    {
         panel = panel.child(crate::studio::section_title(
             language.text(TextKey::MemoryCompareFullSummary),
             colors,
@@ -693,6 +705,43 @@ pub(super) fn controls(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[::core::prelude::v1::test]
+    fn memory_detail_hides_only_the_verified_full_summary() {
+        let source = include_str!("archive.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap();
+        let controls = source.split_once("pub(super) fn controls(").unwrap().1;
+        let (recording_controls, summary) = controls
+            .split_once("if section != MetricSection::Detail")
+            .unwrap();
+        assert!(summary.starts_with("\n        && let Some(loaded) = &archive.loaded"));
+        let (summary, recent) = summary
+            .split_once("for metadata in &archive.recent")
+            .unwrap();
+        for key in [
+            "MemoryCompareSavedRecordings",
+            "MemoryCompareExportEvidence",
+            "MemoryCompareRecordingBudget",
+        ] {
+            assert!(recording_controls.contains(key));
+        }
+        assert!(source.contains("pub(super) fn prepare_scenario("));
+        assert!(source.contains("TextKey::MemoryCompareScenario"));
+        for key in [
+            "MemoryCompareFullSummary",
+            "MemoryCompareVerified",
+            "MemoryCompareSummaryPrevious",
+            "MemoryCompareSummaryNext",
+            "MemoryCompareFullMetric",
+        ] {
+            assert!(summary.contains(key));
+            assert!(!recording_controls.contains(key));
+            assert!(!recent.contains(key));
+        }
+        assert!(recent.contains("this.memory_compare_reopen(id.clone(), cx)"));
+    }
 
     fn process() -> DiagnosisProcess {
         DiagnosisProcess {

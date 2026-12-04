@@ -1423,6 +1423,10 @@ client (GPUI's default is a null client), so any provider request failed with
   parenthesized bound-serial suffix; toolbar titles use `device.model()`.
   This display-only shortening does not change ADB identity, sampling, archives
   or HTML export, and bound process identity remains available in diagnostics.
+- Hide the verified full-recording summary, verification digest, paging and
+  full-run metrics on the resolved Memory detail tab, including automatic tab
+  fallback. Keep scenario input, saved recordings, evidence export, errors and
+  recent-recording actions available; other metric tabs retain the summary.
 - Below the sampling-state card, arrange device-status cards in equal-width
   pairs: two devices each use half the available row width. A single device
   uses the full row; further devices continue in paired rows. Keep device
@@ -1441,7 +1445,7 @@ client (GPUI's default is a null client), so any provider request failed with
   first column, each device has a column, and each metric has its own row.
   Values refresh from the newest observation, irrespective of the active section.
   Desktop and report charts reserve a Y-axis gutter with a visible axis and
-  labeled zero, midpoint and maximum ticks. Memory ticks display M; counts keep
+  labeled zero, midpoint and maximum ticks. Memory ticks display MiB; counts keep
   count units. Labels and curves share one scale; empty/tiny ranges stay legible.
   An unavailable value is not zero; leave a gap rather than joining across a failure.
 - Start with one or more selected device/process pairs: one device monitors,
@@ -1501,7 +1505,7 @@ client (GPUI's default is a null client), so any provider request failed with
   positive baseline growth separately in each view.
 - In the live UI, render each view's PSS share as a comparison table with
   two-level headers: the first column holds category titles; each device has a
-  group header in its series color above PSS (M) and Share (%) columns. Include
+  group header in its series color above PSS (MiB) and Share (%) columns. Include
   reported Total PSS, original categories and the signed accounting difference.
   Keep missing values unavailable rather than zero-filled; when reported Total
   PSS is zero, shares are unavailable. Use local horizontal scrolling on narrow

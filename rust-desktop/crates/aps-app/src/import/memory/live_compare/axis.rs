@@ -59,7 +59,7 @@ impl SignedAxisScale {
 mod tests {
     use super::*;
     #[test]
-    fn memory_ticks_are_in_m_and_span_the_same_scale_as_the_curve() {
+    fn memory_ticks_are_in_mib_and_span_the_same_scale_as_the_curve() {
         let scale = SignedAxisScale::new(0, 8192, MetricUnit::Kib);
         assert_eq!(scale.maximum, 8192);
         assert_eq!(

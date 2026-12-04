@@ -1205,7 +1205,7 @@ mod tests {
         assert!(html.contains("text-anchor=\"end\">4.00</text>"));
         assert!(html.contains("text-anchor=\"end\">0.00</text>"));
         assert!(
-            html.contains("class=\"axis-unit\" x=\"182\" y=\"12\" text-anchor=\"end\">M</text>")
+            html.contains("class=\"axis-unit\" x=\"182\" y=\"12\" text-anchor=\"end\">MiB</text>")
         );
         assert!(html.contains("viewBox=\"0 0 760 210\""));
         assert!(html.contains("M190 24V168H744"));

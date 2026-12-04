@@ -106,7 +106,7 @@ impl ImportWorkspace {
         colors: &StudioColors,
         cx: &mut Context<Self>,
     ) -> AnyElement {
-        let archive_controls = super::archive::controls(self, window, colors, cx);
+        let scenario = super::archive::prepare_scenario(self, window, cx);
         let language = self.language;
         let state = &self.memory_compare;
         let running = state.running();
@@ -201,25 +201,7 @@ impl ImportWorkspace {
             .overflow_y_scroll()
             .flex()
             .flex_col()
-            .gap(px(metrics::CARD_GAP))
-            .when(!showing_notes, |content| content.child(archive_controls));
-        if !showing_notes && let Some(error) = &state.discovery_error {
-            content = content.child(studio::card(colors).flex_shrink_0().child(error_text(
-                language.format(TextKey::MemoryCompareRefreshFailed, &[("error", error)]),
-                colors,
-            )));
-        } else if !showing_notes && state.devices.is_empty() {
-            let message = if state.discovering {
-                TextKey::MemoryCompareRefreshing
-            } else {
-                TextKey::MemoryCompareNoDevices
-            };
-            content = content.child(
-                studio::card(colors)
-                    .flex_shrink_0()
-                    .child(studio::supporting(language.text(message), colors)),
-            );
-        }
+            .gap(px(metrics::CARD_GAP));
         let elapsed = state
             .session
             .as_ref()
@@ -243,6 +225,25 @@ impl ImportWorkspace {
         } else {
             state.section
         };
+        let archive_controls = super::archive::controls(self, section, &scenario, colors, cx);
+        content = content.when(!showing_notes, |content| content.child(archive_controls));
+        if !showing_notes && let Some(error) = &state.discovery_error {
+            content = content.child(studio::card(colors).flex_shrink_0().child(error_text(
+                language.format(TextKey::MemoryCompareRefreshFailed, &[("error", error)]),
+                colors,
+            )));
+        } else if !showing_notes && state.devices.is_empty() {
+            let message = if state.discovering {
+                TextKey::MemoryCompareRefreshing
+            } else {
+                TextKey::MemoryCompareNoDevices
+            };
+            content = content.child(
+                studio::card(colors)
+                    .flex_shrink_0()
+                    .child(studio::supporting(language.text(message), colors)),
+            );
+        }
 
         if !showing_notes && let Some(session) = &state.session {
             content = content.child(
@@ -2174,6 +2175,20 @@ mod tests {
     use super::*;
 
     #[::core::prelude::v1::test]
+    fn archive_summary_visibility_uses_the_resolved_metric_section() {
+        let source = include_str!("view.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap();
+        let section = source.find("let section = if").unwrap();
+        let archive = source
+            .find("super::archive::controls(self, section, &scenario, colors, cx)")
+            .unwrap();
+        assert!(section < archive);
+        assert!(source[section..archive].contains("keys.iter().next().map_or(state.section"));
+    }
+
+    #[::core::prelude::v1::test]
     fn device_process_selectors_follow_export_in_the_wrapping_toolbar() {
         let source = include_str!("view.rs")
             .split("#[cfg(test)]")
@@ -2363,17 +2378,17 @@ mod tests {
             let unavailable = language.text(TextKey::MemoryCompareUnavailable).to_owned();
             assert_eq!(rows.len(), 5);
             assert_eq!(rows[0].0, language.text(TextKey::MemoryCompareTotalPss));
-            assert_eq!(rows[0].1[0], ["100.00 M", "100.00%"]);
+            assert_eq!(rows[0].1[0], ["100.00 MiB", "100.00%"]);
             let java = &rows.iter().find(|row| row.0 == "Java Heap").unwrap().1;
-            assert_eq!(java[0], ["25.00 M", "25.00%"]);
+            assert_eq!(java[0], ["25.00 MiB", "25.00%"]);
             assert_eq!(java[1], [unavailable.clone(), unavailable.clone()]);
             let native = &rows.iter().find(|row| row.0 == "Native Heap").unwrap().1;
             assert_eq!(native[0], [unavailable.clone(), unavailable.clone()]);
-            assert_eq!(native[1], ["120.00 M", "120.00%"]);
+            assert_eq!(native[1], ["120.00 MiB", "120.00%"]);
             let oem = &rows.iter().find(|row| row.0 == "OEM").unwrap().1;
-            assert_eq!(oem[0], ["0.00 M", "0.00%"]);
-            assert_eq!(rows.last().unwrap().1[0], ["+75.00 M", "+75.00%"]);
-            assert_eq!(rows.last().unwrap().1[1], ["-20.00 M", "-20.00%"]);
+            assert_eq!(oem[0], ["0.00 MiB", "0.00%"]);
+            assert_eq!(rows.last().unwrap().1[0], ["+75.00 MiB", "+75.00%"]);
+            assert_eq!(rows.last().unwrap().1[1], ["-20.00 MiB", "-20.00%"]);
             assert!(
                 rows.iter().all(|row| row.1.len() == 3
                     && row.1[2] == [unavailable.clone(), unavailable.clone()])
@@ -2401,9 +2416,9 @@ mod tests {
             Language::English,
         );
         assert_eq!(rows.len(), 3);
-        assert_eq!(rows[0].1[0], ["0.00 M", "Unavailable"]);
-        assert_eq!(rows[1].1[0], ["0.00 M", "Unavailable"]);
-        assert_eq!(rows[2].1[0], ["+0.00 M", "Unavailable"]);
+        assert_eq!(rows[0].1[0], ["0.00 MiB", "Unavailable"]);
+        assert_eq!(rows[1].1[0], ["0.00 MiB", "Unavailable"]);
+        assert_eq!(rows[2].1[0], ["+0.00 MiB", "Unavailable"]);
     }
 
     #[::core::prelude::v1::test]
@@ -2576,19 +2591,19 @@ mod tests {
             assert!(rows.iter().all(|row| row.1.len() == 2));
             assert_eq!(
                 values(TextKey::MemoryCompareCurrent),
-                &["1.00 M".to_owned(), unavailable.clone()]
+                &["1.00 MiB".to_owned(), unavailable.clone()]
             );
             assert_eq!(
                 values(TextKey::MemoryCompareBaseline),
-                &["2.00 M".to_owned(), unavailable.clone()]
+                &["2.00 MiB".to_owned(), unavailable.clone()]
             );
             assert_eq!(
                 values(TextKey::MemoryCompareDelta),
-                &["-1.00 M".to_owned(), unavailable.clone()]
+                &["-1.00 MiB".to_owned(), unavailable.clone()]
             );
             assert_eq!(
                 values(TextKey::MemoryCompareMean),
-                &["1.00 M".to_owned(), unavailable.clone()]
+                &["1.00 MiB".to_owned(), unavailable.clone()]
             );
             assert_eq!(
                 values(TextKey::MemoryCompareSampleCoverage),
@@ -2596,7 +2611,7 @@ mod tests {
             );
             assert_eq!(
                 values(TextKey::MemoryCompareCursorValue),
-                &["-1.00 M".to_owned(), unavailable.clone()]
+                &["-1.00 MiB".to_owned(), unavailable.clone()]
             );
             assert!(values(TextKey::MemoryCompareBaselineInterval)[0].starts_with("0.100-0.200"));
             assert_eq!(
@@ -2618,7 +2633,7 @@ mod tests {
         );
         let rows = metric_summary_rows(&session.series, &key, &session, Language::English);
         assert_eq!(rows[0].1, ["Unavailable", "Unavailable"]);
-        assert_eq!(rows[5].1, ["1.00 M", "Unavailable"]);
+        assert_eq!(rows[5].1, ["1.00 MiB", "Unavailable"]);
         assert_eq!(rows[6].1, ["1 / 2", "0 / 1"]);
     }
 
@@ -2725,11 +2740,11 @@ mod tests {
     fn signed_values_keep_decreases_zero_and_missing_distinct() {
         assert_eq!(
             value_label(Some(-1024), MetricUnit::Kib, true, Language::English),
-            "-1.00 M"
+            "-1.00 MiB"
         );
         assert_eq!(
             value_label(Some(0), MetricUnit::Kib, true, Language::English),
-            "+0.00 M"
+            "+0.00 MiB"
         );
         assert_eq!(
             value_label(Some(3), MetricUnit::Count, true, Language::English),
