@@ -33,8 +33,11 @@ const SECTIONS: [(MetricSection, TextKey); 5] = [
 ];
 const RAW_PREVIEW_BYTES: usize = 16 * 1024;
 const CHARTS_PER_ROW: usize = 3;
+const COMPARISON_LABEL_WIDTH: f32 = 132.;
+const COMPARISON_DEVICE_WIDTH: f32 = 128.;
 
 type ProcessList = SearchableVec<ProcessOption>;
+type ComparisonRows = Vec<(String, Vec<String>)>;
 
 #[derive(Clone)]
 struct ProcessOption {
@@ -547,7 +550,7 @@ fn device_row(
         });
     }
     let empty = language.text(TextKey::MemoryCompareNoMatches);
-    let label = row.device.display_name();
+    let label = row.device.model().to_owned();
     let picker = Combobox::new(&combo)
         .w_full()
         .h(px(metrics::BUTTON_HEIGHT))
@@ -624,12 +627,11 @@ fn series_card(
         .as_deref()
         .filter(|_| series.error.is_none());
     let color = series_color(index, colors);
-    let series_label = label_swatch(series.target.device_name.clone(), Some(color), colors).child(
-        studio::supporting(
+    let series_label =
+        label_swatch(device_name(series), Some(color), colors).child(studio::supporting(
             process_label(&series.target.process_name, series.target.pid, language),
             colors,
-        ),
-    );
+        ));
     let controls = controls.clone();
     let actions = div()
         .flex()
@@ -837,36 +839,110 @@ fn overall_keys() -> [MetricKey; 3] {
 }
 
 fn overall_values(series: &[Series], language: Language, colors: &StudioColors) -> Div {
+    let rows = overall_keys()
+        .iter()
+        .map(|key| {
+            (
+                format!("Total {}", key.measure),
+                series
+                    .iter()
+                    .map(|device| current_value_label(device, key, language))
+                    .collect(),
+            )
+        })
+        .collect();
+    studio::card(colors)
+        .min_w_0()
+        .flex_shrink_0()
+        .child(comparison_table(
+            "memory-compare-overall-values".into(),
+            series,
+            rows,
+            language,
+            colors,
+        ))
+}
+
+fn comparison_heading(series: &[Series], language: Language, colors: &StudioColors) -> Div {
     div()
         .w_full()
         .flex()
-        .flex_shrink_0()
-        .gap(px(metrics::CARD_GAP))
-        .children(overall_keys().iter().map(|key| {
-            studio::card(colors)
+        .bg(colors.toolbar)
+        .child(
+            div()
+                .w(px(COMPARISON_LABEL_WIDTH))
+                .flex_shrink_0()
+                .p(px(metrics::COMPACT_PADDING))
+                .child(studio::supporting(
+                    language.text(TextKey::MemoryCompareName),
+                    colors,
+                )),
+        )
+        .children(series.iter().enumerate().map(|(index, series)| {
+            div()
                 .flex_1()
-                .min_w_0()
-                .child(studio::section_title(
-                    format!("Total {}", key.measure),
+                .min_w(px(COMPARISON_DEVICE_WIDTH))
+                .p(px(metrics::COMPACT_PADDING))
+                .border_l_1()
+                .border_color(colors.border)
+                .child(label_swatch(
+                    device_name(series),
+                    Some(series_color(index, colors)),
                     colors,
                 ))
-                .children(series.iter().enumerate().map(|(index, device)| {
-                    let color = series_color(index, colors);
-                    div()
-                        .flex()
-                        .flex_wrap()
-                        .gap(px(metrics::CARD_GAP))
-                        .child(label_swatch(
-                            device.target.device_name.clone(),
-                            Some(color),
-                            colors,
-                        ))
-                        .child(studio::dense_label(
-                            current_value_label(device, key, language),
-                            color,
-                        ))
-                }))
         }))
+}
+
+fn comparison_row(title: impl IntoElement, values: Vec<String>, colors: &StudioColors) -> Div {
+    div()
+        .w_full()
+        .flex()
+        .border_t_1()
+        .border_color(colors.border)
+        .child(
+            div()
+                .w(px(COMPARISON_LABEL_WIDTH))
+                .flex_shrink_0()
+                .p(px(metrics::COMPACT_PADDING))
+                .child(title),
+        )
+        .children(values.into_iter().map(|value| {
+            div()
+                .flex_1()
+                .min_w(px(COMPARISON_DEVICE_WIDTH))
+                .p(px(metrics::COMPACT_PADDING))
+                .border_l_1()
+                .border_color(colors.border)
+                .text_right()
+                .child(studio::supporting(value, colors))
+        }))
+}
+
+fn comparison_table(
+    id: SharedString,
+    series: &[Series],
+    rows: ComparisonRows,
+    language: Language,
+    colors: &StudioColors,
+) -> impl IntoElement {
+    div()
+        .id(id)
+        .w_full()
+        .min_w_0()
+        .overflow_x_scrollbar()
+        .child(
+            div()
+                .w_full()
+                .min_w(px(
+                    COMPARISON_LABEL_WIDTH + COMPARISON_DEVICE_WIDTH * series.len() as f32
+                ))
+                .flex()
+                .flex_col()
+                .child(comparison_heading(series, language, colors))
+                .children(rows.into_iter().map(|(title, values)| {
+                    comparison_row(studio::supporting(title, colors), values, colors)
+                })),
+        )
 }
 
 fn analysis_controls(
@@ -1092,115 +1168,152 @@ fn value_label(value: Option<i128>, unit: MetricUnit, signed: bool, language: La
     )
 }
 
-fn metric_summary_lines(
-    series: &Series,
+fn metric_summary_rows(
+    series: &[Series],
     key: &MetricKey,
     session: &Session,
     language: Language,
-    colors: &StudioColors,
-) -> Div {
-    let stats =
-        analysis::metric_summary(series, key, session.display_range(session.latest_elapsed()));
-    let mut lines = div().flex().flex_col().gap(px(2.));
-    for (label, value, signed) in [
-        (
-            TextKey::MemoryCompareCurrent,
-            stats.current.map(i128::from),
-            false,
-        ),
-        (
-            TextKey::MemoryCompareBaseline,
-            stats.baseline.map(i128::from),
-            false,
-        ),
-        (TextKey::MemoryCompareDelta, stats.delta, true),
-        (
-            TextKey::MemoryComparePeak,
-            stats.peak.map(i128::from),
-            false,
-        ),
-        (
-            TextKey::MemoryCompareMinimum,
-            stats.minimum.map(i128::from),
-            false,
-        ),
-    ] {
-        lines = lines.child(studio::supporting(
-            format!(
-                "{}: {}",
-                language.text(label),
-                value_label(value, key.unit, signed, language)
-            ),
-            colors,
-        ));
-    }
-    let mean = stats.mean.map_or_else(
-        || language.text(TextKey::MemoryCompareUnavailable).to_owned(),
-        |mean| {
-            let value = if key.unit == MetricUnit::Kib {
-                mean / 1024.0
-            } else {
-                mean
-            };
-            format!(
-                "{value:.2} {}",
-                language.text(if key.unit == MetricUnit::Kib {
-                    TextKey::MemoryCompareMegabyte
-                } else {
-                    TextKey::MemoryCompareCount
+) -> ComparisonRows {
+    let stats: Vec<_> = series
+        .iter()
+        .map(|series| {
+            analysis::metric_summary(series, key, session.display_range(session.latest_elapsed()))
+        })
+        .collect();
+    let mut rows: ComparisonRows = [
+        TextKey::MemoryCompareCurrent,
+        TextKey::MemoryCompareBaseline,
+        TextKey::MemoryCompareDelta,
+        TextKey::MemoryComparePeak,
+        TextKey::MemoryCompareMinimum,
+    ]
+    .into_iter()
+    .map(|label| {
+        let values = stats
+            .iter()
+            .map(|stats| {
+                let value = match label {
+                    TextKey::MemoryCompareCurrent => stats.current.map(i128::from),
+                    TextKey::MemoryCompareBaseline => stats.baseline.map(i128::from),
+                    TextKey::MemoryCompareDelta => stats.delta,
+                    TextKey::MemoryComparePeak => stats.peak.map(i128::from),
+                    TextKey::MemoryCompareMinimum => stats.minimum.map(i128::from),
+                    _ => unreachable!(),
+                };
+                value_label(
+                    value,
+                    key.unit,
+                    label == TextKey::MemoryCompareDelta,
+                    language,
+                )
+            })
+            .collect();
+        (language.text(label).to_owned(), values)
+    })
+    .collect();
+    rows.push((
+        language.text(TextKey::MemoryCompareMean).to_owned(),
+        stats
+            .iter()
+            .map(|stats| {
+                stats.mean.map_or_else(
+                    || language.text(TextKey::MemoryCompareUnavailable).to_owned(),
+                    |mean| {
+                        let value = if key.unit == MetricUnit::Kib {
+                            mean / 1024.
+                        } else {
+                            mean
+                        };
+                        format!(
+                            "{value:.2} {}",
+                            language.text(if key.unit == MetricUnit::Kib {
+                                TextKey::MemoryCompareMegabyte
+                            } else {
+                                TextKey::MemoryCompareCount
+                            })
+                        )
+                    },
+                )
+            })
+            .collect(),
+    ));
+    rows.push((
+        language
+            .text(TextKey::MemoryCompareSampleCoverage)
+            .to_owned(),
+        stats
+            .iter()
+            .map(|stats| format!("{} / {}", stats.observed, stats.attempts))
+            .collect(),
+    ));
+    if series.iter().any(|series| series.baseline.is_some()) {
+        rows.push((
+            language
+                .text(TextKey::MemoryCompareBaselineInterval)
+                .to_owned(),
+            series
+                .iter()
+                .map(|series| {
+                    series.baseline.as_ref().map_or_else(
+                        || language.text(TextKey::MemoryCompareUnavailable).to_owned(),
+                        |sample| observation_interval(sample, language),
+                    )
                 })
-            )
-        },
-    );
-    lines = lines
-        .child(studio::supporting(
-            format!("{}: {mean}", language.text(TextKey::MemoryCompareMean)),
-            colors,
-        ))
-        .child(studio::supporting(
-            language.format(
-                TextKey::MemoryCompareObservedAttempts,
-                &[("observed", &stats.observed), ("attempts", &stats.attempts)],
-            ),
-            colors,
-        ));
-    if let Some(baseline) = &series.baseline {
-        lines = lines.child(studio::supporting(
-            language.format(
-                TextKey::MemoryCompareBaselineAt,
-                &[
-                    ("start", &elapsed_number(baseline.started)),
-                    ("end", &elapsed_number(baseline.elapsed)),
-                ],
-            ),
-            colors,
+                .collect(),
         ));
     }
     if let Some(time) = session.analysis.cursor {
-        let text = analysis::point_at(series, time).map_or_else(
-            || language.text(TextKey::MemoryCompareUnavailable).to_owned(),
-            |point| {
-                language.format(
-                    TextKey::MemoryCompareCursorObservation,
-                    &[
-                        (
-                            "value",
-                            &value_label(
-                                analysis::metric_value(series, key, point, session.analysis.mode),
-                                key.unit,
-                                session.analysis.mode == DisplayMode::Delta,
-                                language,
-                            ),
-                        ),
-                        ("start", &format!("{:.3}", point.started.as_secs_f64())),
-                        ("end", &format!("{:.3}", point.elapsed.as_secs_f64())),
-                    ],
-                )
-            },
-        );
-        lines = lines.child(studio::supporting(text, colors));
+        let points: Vec<_> = series
+            .iter()
+            .map(|series| analysis::point_at(series, time))
+            .collect();
+        rows.push((
+            language.text(TextKey::MemoryCompareCursorValue).to_owned(),
+            series
+                .iter()
+                .zip(&points)
+                .map(|(series, point)| {
+                    value_label(
+                        point.and_then(|point| {
+                            analysis::metric_value(series, key, point, session.analysis.mode)
+                        }),
+                        key.unit,
+                        session.analysis.mode == DisplayMode::Delta,
+                        language,
+                    )
+                })
+                .collect(),
+        ));
+        rows.push((
+            language
+                .text(TextKey::MemoryCompareCursorInterval)
+                .to_owned(),
+            points
+                .iter()
+                .map(|point| {
+                    point.map_or_else(
+                        || language.text(TextKey::MemoryCompareUnavailable).to_owned(),
+                        |point| observation_interval(point, language),
+                    )
+                })
+                .collect(),
+        ));
     }
-    lines
+    rows
+}
+
+fn observation_interval(sample: &super::TimedSample, language: Language) -> String {
+    language.format(
+        TextKey::MemoryCompareAxisTime,
+        &[(
+            "time",
+            &format!(
+                "{:.3}-{:.3}",
+                sample.started.as_secs_f64(),
+                sample.elapsed.as_secs_f64()
+            ),
+        )],
+    )
 }
 
 fn pair_lines(
@@ -1236,8 +1349,8 @@ fn pair_lines(
                 language.format(
                     TextKey::MemoryCompareInstantDifference,
                     &[
-                        ("left", &first.target.device_name),
-                        ("right", &other.target.device_name),
+                        ("left", &device_name(first)),
+                        ("right", &device_name(other)),
                         ("value", &value),
                     ],
                 ),
@@ -1387,7 +1500,7 @@ fn pss_share_table(
                 .border_color(colors.border)
                 .child(
                     label_swatch(
-                        series.target.device_name.clone(),
+                        device_name(series),
                         Some(series_color(index, colors)),
                         colors,
                     )
@@ -1464,7 +1577,7 @@ fn accounting_panel(
         .child(pss_share_table(session, section, language, colors));
     for (index, series) in series.iter().enumerate() {
         let mut device = div().flex().flex_col().gap(px(2.)).child(label_swatch(
-            series.target.device_name.clone(),
+            device_name(series),
             Some(series_color(index, colors)),
             colors,
         ));
@@ -1617,45 +1730,26 @@ fn objects_table(
     colors: &StudioColors,
     cx: &mut Context<ImportWorkspace>,
 ) -> AnyElement {
-    const FIELD_WIDTH: f32 = 260.;
-    const DEVICE_WIDTH: f32 = 320.;
-    let width = FIELD_WIDTH + DEVICE_WIDTH * session.series.len() as f32;
-    let mut heading = div().w(px(width)).flex().bg(colors.toolbar).child(
-        div()
-            .w(px(FIELD_WIDTH))
-            .flex_shrink_0()
-            .p_2()
-            .child(language.text(TextKey::MemoryCompareObjects)),
-    );
-    for (index, device) in session.series.iter().enumerate() {
-        heading = heading.child(
-            div()
-                .w(px(DEVICE_WIDTH))
-                .flex_shrink_0()
-                .min_w_0()
-                .p_2()
-                .border_l_1()
-                .border_color(colors.border)
-                .child(label_swatch(
-                    device.target.device_name.clone(),
-                    Some(series_color(index, colors)),
-                    colors,
-                )),
-        );
-    }
-    let mut table = div().min_w(px(width)).flex().flex_col().child(heading);
+    let mut table = div()
+        .w_full()
+        .min_w(px(
+            COMPARISON_LABEL_WIDTH + COMPARISON_DEVICE_WIDTH * session.series.len() as f32
+        ))
+        .flex()
+        .flex_col()
+        .child(comparison_heading(&session.series, language, colors));
     for key in keys {
-        let mut row = div()
-            .w(px(width))
-            .flex()
-            .border_t_1()
-            .border_color(colors.border)
+        table = table
             .child(
                 div()
-                    .w(px(FIELD_WIDTH))
-                    .flex_shrink_0()
-                    .min_w_0()
-                    .p_2()
+                    .w_full()
+                    .flex()
+                    .items_center()
+                    .justify_between()
+                    .p(px(metrics::COMPACT_PADDING))
+                    .bg(colors.toolbar)
+                    .border_t_1()
+                    .border_color(colors.border)
                     .child(format!("{} · {}", key.category, key.measure))
                     .child(favorite_button(
                         key,
@@ -1665,21 +1759,14 @@ fn objects_table(
                         colors,
                         cx,
                     )),
-            );
-        for device in &session.series {
-            row = row.child(
-                div()
-                    .w(px(DEVICE_WIDTH))
-                    .flex_shrink_0()
-                    .min_w_0()
-                    .p_2()
-                    .border_l_1()
-                    .border_color(colors.border)
-                    .child(metric_summary_lines(device, key, session, language, colors)),
-            );
-        }
-        table = table
-            .child(row)
+            )
+            .children(
+                metric_summary_rows(&session.series, key, session, language)
+                    .into_iter()
+                    .map(|(title, values)| {
+                        comparison_row(studio::supporting(title, colors), values, colors)
+                    }),
+            )
             .child(pair_lines(session, key, language, colors));
     }
     studio::card(colors)
@@ -1955,7 +2042,7 @@ fn metric_card(
             }),
         )
         .child(chart);
-    let mut card = studio::card(colors).flex_shrink_0().child(
+    let card = studio::card(colors).min_w_0().flex_shrink_0().child(
         div()
             .flex()
             .items_center()
@@ -1977,44 +2064,42 @@ fn metric_card(
                 cx,
             )),
     );
-    for (index, series) in session.series.iter().enumerate() {
-        card = card
-            .child(label_swatch(
-                series.target.device_name.clone(),
-                Some(series_color(index, colors)),
-                colors,
-            ))
-            .child(metric_summary_lines(series, key, session, language, colors));
-    }
-    card.child(pair_lines(session, key, language, colors))
-        .child(studio::supporting(
-            language.text(match key.unit {
-                MetricUnit::Kib => TextKey::MemoryCompareMegabyte,
-                MetricUnit::Count => TextKey::MemoryCompareCount,
-            }),
-            colors,
-        ))
-        .child(div().w_full().flex().child(y_labels).child(chart))
-        .child(
-            div()
-                .pl(px(gutter + 3.))
-                .pr(px(3.))
-                .flex()
-                .justify_between()
-                .children(
-                    [start, start + end.saturating_sub(start) / 2, end]
-                        .into_iter()
-                        .map(|time| {
-                            studio::supporting(
-                                language.format(
-                                    TextKey::MemoryCompareAxisTime,
-                                    &[("time", &elapsed_number(time))],
-                                ),
-                                colors,
-                            )
-                        }),
-                ),
-        )
+    card.child(comparison_table(
+        format!("memory-compare-statistics-{key:?}").into(),
+        &session.series,
+        metric_summary_rows(&session.series, key, session, language),
+        language,
+        colors,
+    ))
+    .child(pair_lines(session, key, language, colors))
+    .child(studio::supporting(
+        language.text(match key.unit {
+            MetricUnit::Kib => TextKey::MemoryCompareMegabyte,
+            MetricUnit::Count => TextKey::MemoryCompareCount,
+        }),
+        colors,
+    ))
+    .child(div().w_full().flex().child(y_labels).child(chart))
+    .child(
+        div()
+            .pl(px(gutter + 3.))
+            .pr(px(3.))
+            .flex()
+            .justify_between()
+            .children(
+                [start, start + end.saturating_sub(start) / 2, end]
+                    .into_iter()
+                    .map(|time| {
+                        studio::supporting(
+                            language.format(
+                                TextKey::MemoryCompareAxisTime,
+                                &[("time", &elapsed_number(time))],
+                            ),
+                            colors,
+                        )
+                    }),
+            ),
+    )
 }
 
 fn paint_rect(
@@ -2032,6 +2117,16 @@ fn paint_rect(
         transparent_black(),
         BorderStyle::Solid,
     ));
+}
+
+fn device_name(series: &Series) -> String {
+    let suffix = format!(" ({})", series.target.serial);
+    series
+        .target
+        .device_name
+        .strip_suffix(&suffix)
+        .unwrap_or(&series.target.device_name)
+        .to_owned()
 }
 
 fn label_swatch(label: String, color: Option<Rgba>, colors: &StudioColors) -> Div {
@@ -2402,6 +2497,175 @@ mod tests {
                     && key.category == "Total"
                     && key.unit == MetricUnit::Kib)
         );
+    }
+
+    fn table_series(serial: &str, label: &str) -> Series {
+        Series::new(super::super::Target {
+            serial: serial.into(),
+            device_name: label.into(),
+            pid: 42,
+            process_name: "com.example".into(),
+            package_name: "com.example".into(),
+        })
+    }
+
+    #[::core::prelude::v1::test]
+    fn model_only_labels_remove_the_bound_serial_without_changing_identity() {
+        let series = table_series("serial-one", "T702W (serial-one)");
+        assert_eq!(device_name(&series), "T702W");
+        assert_eq!(series.target.device_name, "T702W (serial-one)");
+        assert_eq!(series.target.serial, "serial-one");
+        assert_eq!(device_name(&table_series("serial-two", "T702W")), "T702W");
+        assert_eq!(
+            device_name(&table_series("serial-three", "serial-three")),
+            "serial-three"
+        );
+        assert_eq!(
+            device_name(&table_series("serial-four", "Model (2026) (serial-four)")),
+            "Model (2026)"
+        );
+        assert_eq!(
+            device_name(&table_series("serial-five", "Model (other)")),
+            "Model (other)"
+        );
+        let source = include_str!("view.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap();
+        assert!(source.contains("let label = row.device.model().to_owned()"));
+        assert!(!source.contains("target.device_name.clone()"));
+        assert!(!source.contains("row.device.display_name()"));
+    }
+
+    #[::core::prelude::v1::test]
+    fn summary_table_preserves_device_order_units_negative_delta_and_failed_attempts() {
+        let key = overall_keys()[0].clone();
+        let sample = |value: Option<u64>, start, end| super::super::TimedSample {
+            started: Duration::from_millis(start),
+            elapsed: Duration::from_millis(end),
+            metrics: value.map(|value| std::collections::BTreeMap::from([(key.clone(), value)])),
+            accounting: BTreeSet::new(),
+            error: value.is_none().then(|| "timeout".to_owned()),
+        };
+        let mut left = table_series("left", "T702W (left)");
+        left.baseline = Some(sample(Some(2_048), 100, 200));
+        left.samples.push_back(sample(Some(1_024), 1_000, 1_100));
+        let mut right = table_series("right", "T702W (right)");
+        right.samples.push_back(sample(None, 1_000, 1_100));
+        let mut session = Session {
+            id: 1,
+            started: std::time::Instant::now(),
+            stopped_at: Some(Duration::from_secs(2)),
+            cancel: aps_platform::CancellationToken::new(),
+            series: vec![left, right],
+            analysis: analysis::AnalysisState::default(),
+        };
+        session.analysis.mode = DisplayMode::Delta;
+        session.analysis.cursor = Some(Duration::from_millis(1_100));
+        for language in [Language::English, Language::SimplifiedChinese] {
+            let rows = metric_summary_rows(&session.series, &key, &session, language);
+            let unavailable = language.text(TextKey::MemoryCompareUnavailable).to_owned();
+            let values = |label| {
+                &rows
+                    .iter()
+                    .find(|row| row.0 == language.text(label))
+                    .unwrap()
+                    .1
+            };
+            assert_eq!(rows.len(), 10);
+            assert!(rows.iter().all(|row| row.1.len() == 2));
+            assert_eq!(
+                values(TextKey::MemoryCompareCurrent),
+                &["1.00 M".to_owned(), unavailable.clone()]
+            );
+            assert_eq!(
+                values(TextKey::MemoryCompareBaseline),
+                &["2.00 M".to_owned(), unavailable.clone()]
+            );
+            assert_eq!(
+                values(TextKey::MemoryCompareDelta),
+                &["-1.00 M".to_owned(), unavailable.clone()]
+            );
+            assert_eq!(
+                values(TextKey::MemoryCompareMean),
+                &["1.00 M".to_owned(), unavailable.clone()]
+            );
+            assert_eq!(
+                values(TextKey::MemoryCompareSampleCoverage),
+                &["1 / 1", "0 / 1"]
+            );
+            assert_eq!(
+                values(TextKey::MemoryCompareCursorValue),
+                &["-1.00 M".to_owned(), unavailable.clone()]
+            );
+            assert!(values(TextKey::MemoryCompareBaselineInterval)[0].starts_with("0.100-0.200"));
+            assert_eq!(
+                values(TextKey::MemoryCompareBaselineInterval)[1],
+                unavailable
+            );
+            assert!(
+                values(TextKey::MemoryCompareCursorInterval)
+                    .iter()
+                    .all(|value| value.starts_with("1.000-1.100"))
+            );
+        }
+        session.series[0]
+            .samples
+            .push_back(sample(None, 1_500, 1_600));
+        assert_eq!(
+            current_value_label(&session.series[0], &key, Language::English),
+            "Unavailable"
+        );
+        let rows = metric_summary_rows(&session.series, &key, &session, Language::English);
+        assert_eq!(rows[0].1, ["Unavailable", "Unavailable"]);
+        assert_eq!(rows[5].1, ["1.00 M", "Unavailable"]);
+        assert_eq!(rows[6].1, ["1 / 2", "0 / 1"]);
+    }
+
+    #[::core::prelude::v1::test]
+    fn all_numeric_summaries_use_named_rows_and_shared_device_columns() {
+        let source = include_str!("view.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap();
+        let overall = source
+            .split_once("fn overall_values(")
+            .unwrap()
+            .1
+            .split_once("fn comparison_heading(")
+            .unwrap()
+            .0;
+        assert_eq!(overall.matches("studio::card(colors)").count(), 1);
+        assert!(overall.contains(".child(comparison_table("));
+        assert!(overall.contains("current_value_label(device, key, language)"));
+        let heading = source
+            .split_once("fn comparison_heading(")
+            .unwrap()
+            .1
+            .split_once("fn comparison_row(")
+            .unwrap()
+            .0;
+        assert!(heading.contains("TextKey::MemoryCompareName"));
+        assert!(heading.contains("device_name(series)"));
+        let metric = source
+            .split_once("fn metric_card(")
+            .unwrap()
+            .1
+            .split_once("fn paint_rect(")
+            .unwrap()
+            .0;
+        assert!(metric.contains("card.child(comparison_table("));
+        assert!(metric.contains("metric_summary_rows(&session.series, key, session, language)"));
+        let objects = source
+            .split_once("fn objects_table(")
+            .unwrap()
+            .1
+            .split_once("struct ChartPointer")
+            .unwrap()
+            .0;
+        assert!(objects.contains("comparison_heading(&session.series, language, colors)"));
+        assert!(objects.contains("metric_summary_rows(&session.series, key, session, language)"));
+        assert!(!source.contains("fn metric_summary_lines("));
     }
 
     #[::core::prelude::v1::test]

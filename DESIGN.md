@@ -1419,6 +1419,10 @@ client (GPUI's default is a null client), so any provider request failed with
   HTML report.
 - Color device names distinctly even before sampling begins. After sampling,
   each device name uses the same color as its corresponding series.
+  Live UI device display titles show only the model, such as T702W, without a
+  parenthesized bound-serial suffix; toolbar titles use `device.model()`.
+  This display-only shortening does not change ADB identity, sampling, archives
+  or HTML export, and bound process identity remains available in diagnostics.
 - Below the sampling-state card, arrange device-status cards in equal-width
   pairs: two devices each use half the available row width. A single device
   uses the full row; further devices continue in paired rows. Keep device
@@ -1433,8 +1437,9 @@ client (GPUI's default is a null client), so any provider request failed with
   with a consistent color and text label per device. Keep the source-provided
   hierarchy: App Summary, detailed memory/mappings, SQLite and memory budget.
   Objects (including Parcel memory) use a numeric comparison table, never charts.
-  Total PSS/RSS/Swap PSS values remain visible above the scrollable content and
-  refresh from the newest observation, irrespective of the active section.
+  Total PSS/RSS/Swap PSS use one table above the scrollable content: Name is the
+  first column, each device has a column, and each metric has its own row.
+  Values refresh from the newest observation, irrespective of the active section.
   Desktop and report charts reserve a Y-axis gutter with a visible axis and
   labeled zero, midpoint and maximum ticks. Memory ticks display M; counts keep
   count units. Labels and curves share one scale; empty/tiny ranges stay legible.
@@ -1474,6 +1479,13 @@ client (GPUI's default is a null client), so any provider request failed with
   min, arithmetic sample mean and coverage counts. Keep missing values absent.
   Negative deltas need a signed shared Y axis, including zero. An expired range
   never silently becomes whole-history statistics.
+- Each live chart card's numeric summary uses a Name column followed by one
+  column per device. Give current, baseline, delta, peak, minimum, sample mean,
+  observed/attempt counts, baseline interval, shared-cursor value and cursor
+  observation interval separate aligned rows. Apply the same layout to Objects,
+  with each metric's statistics on independent rows rather than combined text
+  in a device cell. Preserve charts, raw statistics and missing-value handling;
+  this live UI layout does not change the HTML export format.
 - Favorites are host display preferences with an explicit filter; persist only
   metric identities, not samples, process IDs or heap data. Export remains a
   complete retained-history snapshot rather than the filtered visible subset.
