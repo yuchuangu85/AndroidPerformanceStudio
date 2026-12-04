@@ -7,7 +7,7 @@ use aps_memory::comprehensive::{
     self as model, CaptureInterval, CaptureState, ComprehensiveSession, MemoryChannel,
 };
 use aps_platform::CancellationToken;
-use aps_ui_foundation::Language;
+use aps_ui_foundation::{Language, TextKey};
 use gpui_kit::{prelude::*, *};
 use std::{
     fs,
@@ -88,6 +88,55 @@ fn detail_section(
             .collect(),
     }
 }
+
+fn graphics_accounting(language: Language) -> DetailSection {
+    detail_section(
+        language.text(TextKey::MemoryComprehensiveGraphicsAccounting),
+        [
+            (
+                TextKey::MemoryComprehensiveGraphicsSameSource,
+                TextKey::MemoryComprehensiveGraphicsSameSourceNote,
+            ),
+            (
+                TextKey::MemoryComprehensiveGraphicsOverlap,
+                TextKey::MemoryComprehensiveGraphicsOverlapNote,
+            ),
+            (
+                TextKey::MemoryComprehensiveGraphicsPrecision,
+                TextKey::MemoryComprehensiveGraphicsPrecisionNote,
+            ),
+            (
+                TextKey::MemoryComprehensiveGraphicsCoverage,
+                TextKey::MemoryComprehensiveGraphicsCoverageNote,
+            ),
+        ]
+        .into_iter()
+        .map(|(label, note)| {
+            (
+                language.text(label).to_owned(),
+                language.text(note).to_owned(),
+            )
+        }),
+    )
+}
+
+fn graphics_accounting_notes(language: Language, colors: &StudioColors) -> Div {
+    let section = graphics_accounting(language);
+    div()
+        .w_full()
+        .min_w_0()
+        .flex_shrink_0()
+        .flex()
+        .flex_col()
+        .gap(px(4.))
+        .child(crate::studio::section_title(section.title, colors))
+        .children(
+            section.rows.into_iter().map(|row| {
+                crate::studio::supporting(format!("{}: {}", row.label, row.value), colors)
+            }),
+        )
+}
+
 fn localized(language: Language, en: &'static str, zh: &'static str) -> &'static str {
     if language.resolved() == Language::SimplifiedChinese {
         zh
@@ -272,9 +321,7 @@ fn capture(
                             ] {
                                 let present = parsed.metrics.keys().any(|key| match derived {
                                     MemoryChannel::Graphics => {
-                                        key.category.contains("Graphics")
-                                            || key.category.contains("EGL")
-                                            || key.category.contains("GL mtrack")
+                                        measurements::is_graphics_metric(key)
                                     }
                                     MemoryChannel::Sqlite => {
                                         key.section
@@ -698,6 +745,9 @@ impl ImportWorkspace {
                             ),
                         ],
                     ));
+                    if channel == MemoryChannel::Graphics {
+                        sections.push(graphics_accounting(language));
+                    }
                     if channel == MemoryChannel::MapsSmaps {
                         let accounting = session.accounting.as_ref();
                         sections.push(detail_section(
@@ -1103,6 +1153,9 @@ impl ImportWorkspace {
                     .font_weight(FontWeight::SEMIBOLD)
                     .child(channel_label(channel, language)),
             );
+            if channel == MemoryChannel::Graphics {
+                details = details.child(graphics_accounting_notes(language, colors));
+            }
             if !data.is_empty() {
                 details = details.child(measurements::table(
                     &[
@@ -1170,6 +1223,68 @@ impl ImportWorkspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[::core::prelude::v1::test]
+    fn graphics_accounting_is_localized_and_shared_by_page_and_details() {
+        for language in [Language::English, Language::SimplifiedChinese] {
+            let section = graphics_accounting(language);
+            assert_eq!(
+                section.title,
+                language.text(TextKey::MemoryComprehensiveGraphicsAccounting)
+            );
+            assert_eq!(section.rows.len(), 4);
+            for row in &section.rows {
+                assert!(!row.label.is_empty());
+                assert!(!row.value.is_empty());
+            }
+            assert!(section.rows[0].value.contains("memtrack"));
+            assert!(section.rows[1].value.contains("Gfx dev"));
+            assert!(
+                section.rows[1]
+                    .value
+                    .contains("Private Clean + Private Dirty")
+            );
+            assert!(section.rows[2].value.contains("KiB"));
+            assert!(section.rows[3].value.contains("GPU"));
+        }
+        let source = include_str!("comprehensive.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap();
+        let capture = source
+            .split_once("fn capture(")
+            .unwrap()
+            .1
+            .split_once("impl ImportWorkspace {")
+            .unwrap()
+            .0;
+        assert!(capture.contains("measurements::is_graphics_metric(key)"));
+        assert!(capture.contains("CaptureState::Partial"));
+        let detail = source
+            .split_once("fn load_comprehensive_detail(")
+            .unwrap()
+            .1
+            .split_once("fn refresh_comprehensive_measurements(")
+            .unwrap()
+            .0;
+        let graphics_detail = detail
+            .split_once("if channel == MemoryChannel::Graphics {")
+            .unwrap()
+            .1;
+        assert!(graphics_detail.contains("sections.push(graphics_accounting(language));"));
+        let page = source
+            .split_once("pub(super) fn render_memory_comprehensive(")
+            .unwrap()
+            .1;
+        let graphics_page = page
+            .split_once("if channel == MemoryChannel::Graphics {")
+            .unwrap()
+            .1;
+        assert!(
+            graphics_page.contains("details.child(graphics_accounting_notes(language, colors))")
+        );
+    }
+
     #[::core::prelude::v1::test]
     fn status_count_and_unknown_values_are_explicit() {
         let language = Language::English;

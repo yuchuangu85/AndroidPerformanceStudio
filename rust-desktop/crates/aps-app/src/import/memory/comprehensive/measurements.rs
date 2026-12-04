@@ -1,6 +1,14 @@
 use super::super::live_compare::meminfo::{MetricKey, MetricSection, MetricUnit, parse_meminfo};
 use super::*;
 
+pub(super) fn is_graphics_metric(key: &MetricKey) -> bool {
+    matches!(key.section, MetricSection::Summary | MetricSection::Detail)
+        && (key.category == "Gfx dev"
+            || key.category.contains("Graphics")
+            || key.category.contains("EGL")
+            || key.category.contains("GL mtrack"))
+}
+
 #[derive(Default)]
 pub(super) struct Measurements {
     pub(super) metrics: Vec<(MetricKey, u64)>,
@@ -91,11 +99,7 @@ impl Measurements {
             .filter(|(key, _)| match channel {
                 MemoryChannel::Java => key.category == "Java Heap" || key.category == "Dalvik Heap",
                 MemoryChannel::Native => key.category == "Native Heap",
-                MemoryChannel::Graphics => {
-                    key.category == "Graphics"
-                        || key.category.contains("EGL")
-                        || key.category.contains("GL mtrack")
-                }
+                MemoryChannel::Graphics => is_graphics_metric(key),
                 MemoryChannel::Art => {
                     key.category.contains(".art")
                         || key.category.contains("JIT")
@@ -523,5 +527,132 @@ mod tests {
         assert_eq!(values.rows(MemoryChannel::WebView)[0].1, "3");
         assert_eq!(values.rows(MemoryChannel::WebView)[0].2, "count");
         assert!(values.rows(MemoryChannel::Bitmap).is_empty());
+    }
+
+    #[::core::prelude::v1::test]
+    fn graphics_filter_keeps_vendor_labels_without_cross_section_matches() {
+        let mut key = MetricKey {
+            section: MetricSection::Detail,
+            category: "Vendor Graphics".into(),
+            measure: "PSS".into(),
+            unit: MetricUnit::Kib,
+        };
+        assert!(is_graphics_metric(&key));
+        for section in [
+            MetricSection::Objects,
+            MetricSection::Sql,
+            MetricSection::Budget,
+        ] {
+            key.section = section;
+            assert!(!is_graphics_metric(&key));
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn graphics_rows_preserve_sources_equal_values_and_gfx_device_metrics() {
+        let mut values = Measurements::default();
+        for (section, category, measure, value) in [
+            (MetricSection::Summary, "Graphics", "PSS", 194_504),
+            (MetricSection::Summary, "Graphics", "RSS", 194_504),
+            (MetricSection::Detail, "EGL mtrack", "PSS", 169_924),
+            (
+                MetricSection::Detail,
+                "EGL mtrack",
+                "Private Dirty",
+                169_924,
+            ),
+            (MetricSection::Detail, "EGL mtrack", "RSS", 169_924),
+            (MetricSection::Detail, "GL mtrack", "PSS", 24_580),
+            (MetricSection::Detail, "GL mtrack", "RSS", 24_580),
+            (MetricSection::Detail, "Gfx dev", "PSS", 0),
+            (MetricSection::Detail, "Gfx dev", "RSS", 0),
+            (MetricSection::Detail, "Native Heap", "PSS", 194_504),
+            (MetricSection::Detail, "Other mtrack", "PSS", 1024),
+        ] {
+            values.metrics.push((
+                MetricKey {
+                    section,
+                    category: category.into(),
+                    measure: measure.into(),
+                    unit: MetricUnit::Kib,
+                },
+                value,
+            ));
+        }
+        let rows = values.rows(MemoryChannel::Graphics);
+        assert_eq!(
+            rows.len(),
+            9,
+            "every graphics identity remains a separate row"
+        );
+        for label in [
+            "EGL mtrack / PSS (Detail)",
+            "EGL mtrack / Private Dirty (Detail)",
+            "EGL mtrack / RSS (Detail)",
+        ] {
+            assert!(rows.contains(&(label.into(), "165.94".into(), "MiB".into())));
+        }
+        assert!(rows.contains(&(
+            "Graphics / PSS (App Summary)".into(),
+            "189.95".into(),
+            "MiB".into()
+        )));
+        assert!(rows.contains(&("Gfx dev / PSS (Detail)".into(), "0.00".into(), "MiB".into())));
+        assert!(
+            !rows.iter().any(
+                |(label, _, _)| label.contains("Native Heap") || label.contains("Other mtrack")
+            )
+        );
+        assert_eq!(
+            values.metrics.len(),
+            11,
+            "display does not mutate the raw metrics"
+        );
+        let fixture = ArchiveFixture::new(STATUS);
+        assert_eq!(
+            values.pss(MemoryChannel::Graphics, &fixture.session),
+            Some(194_504)
+        );
+        values
+            .metrics
+            .retain(|(key, _)| key.section != MetricSection::Summary);
+        assert_eq!(values.pss(MemoryChannel::Graphics, &fixture.session), None);
+        assert!(!values.rows(MemoryChannel::Graphics).is_empty());
+    }
+
+    #[::core::prelude::v1::test]
+    fn gfx_device_only_reports_are_detected_without_inventing_a_summary() {
+        let sample = parse_meminfo(
+            "** MEMINFO in pid 42 [com.example] **\n\
+             Pss Pss Shared Private Shared Private SwapPss Rss\n\
+             Total Clean Dirty Dirty Clean Clean Dirty Total\n\
+             Gfx dev 1024 0 0 512 0 256 0 2048\n",
+            42,
+            "com.example",
+        )
+        .unwrap();
+        assert!(sample.metrics.keys().any(is_graphics_metric));
+        let values = Measurements {
+            metrics: sample.metrics.into_iter().collect(),
+            ..Default::default()
+        };
+        let rows = values.rows(MemoryChannel::Graphics);
+        assert_eq!(rows.len(), 8);
+        for (measure, value) in [
+            ("PSS", "1.00"),
+            ("RSS", "2.00"),
+            ("Private Dirty", "0.50"),
+            ("Private Clean", "0.25"),
+        ] {
+            assert!(rows.contains(&(
+                format!("Gfx dev / {measure} (Detail)"),
+                value.into(),
+                "MiB".into(),
+            )));
+        }
+        let fixture = ArchiveFixture::new(STATUS);
+        assert_eq!(values.pss(MemoryChannel::Graphics, &fixture.session), None);
+        assert_eq!(mib_value(1024), "1.00");
+        assert_eq!(mib_value(1025), "1.00");
     }
 }

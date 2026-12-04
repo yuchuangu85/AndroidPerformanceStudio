@@ -1374,6 +1374,22 @@ client (GPUI's default is a null client), so any provider request failed with
   dialogs. Convert the original KiB values by 1024 at presentation time; retain
   unknown states and integer counts. Use two decimals, with four for nonzero
   values below 0.01 MiB. Raw evidence and saved manifests keep their source units.
+- Graphics accounting: use one shared filter for capture presence and detail
+  display, including `Gfx dev` alongside Graphics, EGL and GL. Preserve original
+  metric identities and values, including equal-valued PSS, RSS and PrivateDirty
+  rows; never merge identical rows, calculate new totals or change the schema.
+  Share one localized accounting explanation between the active Graphics page
+  and the existing detailed-info data path (currently inactive): memtrack-derived
+  counters can share the same source,
+  summary and detail overlap and must not be added together, and rounded MiB
+  values must be checked against raw KiB. AOSP summary Graphics PSS sums
+  PrivateClean + PrivateDirty for Gfxdev, EGL and GL; its RSS sums their RSS,
+  not their PSS. Explain this source accounting without deriving a new total;
+  missing summary values remain unknown, never filled from detail PSS. These
+  process meminfo/driver counters do not represent complete GPU occupancy.
+  Keep capture status `Partial`, raw evidence and the existing MiB precision
+  unchanged: two decimals, or four for nonzero values below 0.01 MiB. Equal
+  displays are not proof of duplicate rows.
 - In the thread details table, fix TID to 64px and share the remaining width
   equally between Name and State, in both header and rows. Do not display the
   task/status VmStk value in thread rows or thread detail dialogs.

@@ -1,0 +1,11 @@
+{
+  "memory_comprehensive_graphics_accounting": "Graphics accounting",
+  "memory_comprehensive_graphics_same_source": "Same-source fields",
+  "memory_comprehensive_graphics_same_source_note": "AOSP can copy one memtrack result into PSS, Private Dirty and RSS for EGL/GL mtrack. Equal values are expected, not additional allocations.",
+  "memory_comprehensive_graphics_overlap": "Summary and detail",
+  "memory_comprehensive_graphics_overlap_note": "AOSP Graphics summary PSS sums Private Clean + Private Dirty for Gfx dev, EGL mtrack and GL mtrack; summary RSS sums their RSS. Summary and detail overlap. Do not add the summary to its details, or PSS to RSS or Private Dirty.",
+  "memory_comprehensive_graphics_precision": "Precision",
+  "memory_comprehensive_graphics_precision_note": "MiB values are rounded; different KiB counters can look equal. Raw meminfo retains the original KiB values. Missing fields are not zero.",
+  "memory_comprehensive_graphics_coverage": "Coverage",
+  "memory_comprehensive_graphics_coverage_note": "These are per-process meminfo and driver-reported attribution counters, not complete GPU occupancy or independent GPU residency measurements. Graphics drivers can misreport them."
+}

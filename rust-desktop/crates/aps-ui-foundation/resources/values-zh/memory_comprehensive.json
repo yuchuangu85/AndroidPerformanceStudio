@@ -1,0 +1,11 @@
+{
+  "memory_comprehensive_graphics_accounting": "图形内存统计口径",
+  "memory_comprehensive_graphics_same_source": "同源字段",
+  "memory_comprehensive_graphics_same_source_note": "AOSP 可将同一个 memtrack 结果写入 EGL/GL mtrack 的 PSS、Private Dirty 和 RSS。数值相同属于预期，不是额外的内存分配。",
+  "memory_comprehensive_graphics_overlap": "摘要与明细",
+  "memory_comprehensive_graphics_overlap_note": "AOSP Graphics 摘要的 PSS 汇总 Gfx dev、EGL mtrack、GL mtrack 的 Private Clean + Private Dirty；摘要 RSS 汇总这些分类的 RSS。摘要与明细存在重叠，不能再相加；PSS、RSS、Private Dirty 之间也不能相加。",
+  "memory_comprehensive_graphics_precision": "显示精度",
+  "memory_comprehensive_graphics_precision_note": "MiB 显示经过舍入，不同 KiB 原值也可能看起来相同。原始 meminfo 保留来源 KiB 数值；缺失字段不表示零。",
+  "memory_comprehensive_graphics_coverage": "覆盖边界",
+  "memory_comprehensive_graphics_coverage_note": "这些数值是进程 meminfo 与驱动报告的归属统计，不代表完整 GPU 占用或独立测得的 GPU 驻留量；图形驱动也可能误报。"
+}
