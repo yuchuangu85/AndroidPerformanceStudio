@@ -1418,24 +1418,27 @@ client (GPUI's default is a null client), so any provider request failed with
   in Notes; do not keep these explanations permanently visible in the main view.
   Put all five notes in one shared card, numbered 1 through 5. Reserve a fixed
   number column so wrapped text aligns with the note text, not the number.
-  Notes is a UI-only tab: it does not change serialized `MetricSection` or the
-  HTML report.
+  HTML also places Notes immediately after Budget with numbered notes; neither
+  presentation changes serialized `MetricSection`.
 - Color device names distinctly even before sampling begins. After sampling,
   each device name uses the same color as its corresponding series.
   Live UI device display titles show only the model, such as T702W, without a
   parenthesized bound-serial suffix; toolbar titles use `device.model()`.
-  This display-only shortening does not change ADB identity, sampling, archives
-  or HTML export, and bound process identity remains available in diagnostics.
+  HTML uses the same short model labels and series colors. This display-only
+  shortening does not change ADB identity, sampling or archives; diagnostics and
+  the exported device identity table retain the complete bound process identity.
 - The Memory detail content area only shows individual metric cards that follow
   the PSS accounting panel in the old layout. Hide recording controls/summaries,
   device-status cards, global analysis controls and the PSS panel on this tab,
   including automatic tab fallback. Keep shared toolbar, live totals, tabs and
   status bar. App Summary retains investigation/accounting content but omits
-  its bottom metric charts. Other tabs and HTML exports keep their workflows.
+  its bottom metric charts. HTML follows this Summary/Detail separation while
+  retaining the other Summary metrics as tables rather than dropping their data.
 - Put sampling/stopped state, session elapsed time and rolling-history duration
   in the existing bottom status bar, not a separate content card. Live session
   status replaces idle snapshot text while leaving notices and errors visible.
   Stopping freezes the displayed elapsed time. Do not add a second footer.
+  The HTML report also has a fixed bottom sampling-status bar frozen at export.
 - Arrange device-status cards in equal-width
   pairs: two devices each use half the available row width. A single device
   uses the full row; further devices continue in paired rows. Keep device
@@ -1467,12 +1470,28 @@ client (GPUI's default is a null client), so any provider request failed with
 - Export HTML snapshots the retained history at click time, even during a run.
   The offline report includes all recorded metric groups, regardless of the
   active tab, with the same per-device colors and gaps for unavailable points.
-  The HTML report uses a fixed, non-scrolling six-item left navigation and an
+  The HTML report uses a fixed, non-scrolling seven-item left navigation in order:
+  Summary, Detail, Objects, SQL, Budget, Notes, Raw, and an
   independently vertically scrollable right content pane. Navigation selects a
   single section, defaults to App Summary and supports keyboard/hash navigation.
-  Raw meminfo reports open by default in adjacent device panels, never stacked.
-  Preserve monospace whitespace and source units; scroll horizontally on narrow
-  windows or with more devices rather than wrapping columns or overlapping text.
+  The common Total PSS/RSS/Swap PSS table uses Name plus one column per device.
+  Summary contains a device identity table, grouped PSS value/share columns and
+  a horizontal Top 5 comparison across devices, not Summary line charts. Preserve
+  every other Summary metric in comparison tables. Detail contains only individual
+  metric cards, with each statistic in a named row and each device in its own column.
+  Other data tables likewise compare all devices in the same table, not separate
+  per-device tables. Use short model labels such as T702W, series colors, MiB for
+  normalized memory values, centered headers and right-aligned numeric data.
+  Raw meminfo bounded previews open by default as side-by-side device panels,
+  with attempt evidence below. Each preview takes up to 16 KiB of source UTF-8
+  at a character boundary, then escapes it for HTML and marks truncation; preserve
+  source whitespace and units.
+  Complete bound identities and the latest raw source remain preserved in the
+  session. Numeric comparison tables still
+  combine devices by column. On narrow windows, scroll only within tables or raw
+  panels, never the whole report; do not wrap raw columns or overlap text. HTML
+  metric cards use auto-fit tracks sized for available content width and device
+  count, not fixed three/two/one viewport breakpoints.
 - Reuse compact controls, neutral cards and standard contrast in both themes.
   Sampling is read-only, bounded and independent per device. It continues until
   stopped, even if the operator switches views to do other work.
@@ -1500,29 +1519,37 @@ client (GPUI's default is a null client), so any provider request failed with
   observation interval separate aligned rows. Apply the same layout to Objects,
   with each metric's statistics on independent rows rather than combined text
   in a device cell. Preserve charts, raw statistics and missing-value handling;
-  this live UI layout does not change the HTML export format.
+  HTML metric cards and Objects use the same cross-device table layout, including
+  latest valid observation and latest valid interval as separately labeled rows;
+  do not confuse those retained observations with a failed current attempt.
 - Favorites are host display preferences with an explicit filter; persist only
   metric identities, not samples, process IDs or heap data. Export remains a
   complete retained-history snapshot rather than the filtered visible subset.
-- Offline report cards adapt to the content column after the navigation rail:
-  three columns on wide windows, two at 1050px and one at 700px or below. Keep
-  current/latest and analysis tables at legible minimum widths with local
-  horizontal scrolling; do not squeeze table headings into arbitrary letter
-  breaks or make the entire report overflow horizontally.
-- Summary and Detail accounting are separate evidence-backed PSS views. Include
+- Offline report cards use auto-fit grid tracks within the content column after
+  the navigation rail. Derive the minimum card width from a 170px label column,
+  144px per device and 24px total card padding; adapt the column count to actual
+  content width and device count instead of fixed viewport breakpoints. This
+  prevents a three-card desktop row from clipping the second device. On narrower
+  content widths, keep tables locally horizontally scrollable; do not squeeze
+  headings into arbitrary letter breaks or overflow the entire report.
+- Summary and Detail source accounting are separate evidence-backed PSS views. Include
   actual top-level rows, omit nested Dalvik tables and auxiliary metrics from
   their sums, preserve unknown vendor rows and expose signed accounting gaps.
-  Never invent a balancing category or add these views together. Rank Top 5
-  positive baseline growth separately in each view.
-- In the live UI, render App Summary PSS share as a comparison table with
+  Never invent a balancing category or add these views together. Keep their source
+  metrics without adding an accounting panel to HTML Detail; Summary Top 5 uses
+  a shared horizontal device comparison, separate from its PSS share table.
+  Its rows are the union of each device's Top 5 categories. Each device cell
+  shows its actual available baseline delta, including zero, negative and
+  lower-ranked changes; only unavailable observations produce missing values.
+- In the live UI and HTML, render App Summary PSS share as a comparison table with
   two-level headers: the first column holds category titles; each device has a
   group header in its series color above PSS (MiB) and Share (%) columns. Include
   reported Total PSS, original categories and the signed accounting difference.
   Keep missing values unavailable rather than zero-filled; when reported Total
   PSS is zero, shares are unavailable. Use local horizontal scrolling on narrow
   windows. Keep Top 5 growth and its linked-diagnosis and follow-up investigation
-  actions outside this table. This UI change does not alter the HTML export
-  format.
+  actions outside this table in the live UI. The offline report preserves the
+  comparison data without introducing executable investigation actions.
 - Live chart time labels use three equal-width slots aligned left, center and
   right, so unequal endpoint text cannot move the midpoint label. Plot rendering
   and pointer mapping share the same inset bounds; retain missing-sample gaps,
@@ -1532,9 +1559,12 @@ client (GPUI's default is a null client), so any provider request failed with
   device minus the other, in one standard metric's original unit. Require
   compatible semantics and a conservative 1.5-second observation-age, duration
   and start/end-skew gate. Vendor labels alone do not establish comparability.
-- The offline HTML keeps the current six-section navigation, escaping, CSP and
-  size budget, and freezes baseline/display/cursor/selection plus complete
-  retained history and P0 audit errors. It need not execute browser scripts.
+- The offline HTML uses the seven-section navigation above and preserves escaping,
+  a no-script CSP and the bounded 4 MiB export limit. Freeze baseline/display/
+  cursor/selection plus complete retained history and P0 audit errors; retain
+  full bound identities and bounded raw meminfo previews, while the session keeps
+  the latest raw source. Do not execute browser scripts
+  or weaken bounds to fit the updated layout.
 - Long-term recording, auto-collection and formal optimization verdicts remain
   outside P1. Preserve strong process identity and the bounded 120-second /
   121-point history. Validate analysis with missing/zero/negative/gap fixtures,

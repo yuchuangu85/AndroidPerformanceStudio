@@ -83,6 +83,8 @@
   "memory_compare_name": "名称",
   "memory_compare_baseline": "基线",
   "memory_compare_current": "当前值",
+  "memory_compare_latest_valid": "最近有效观测",
+  "memory_compare_latest_valid_interval": "最近有效采集区间",
   "memory_compare_delta": "相对基线 Δ",
   "memory_compare_peak": "观测峰值",
   "memory_compare_minimum": "区间最小值",

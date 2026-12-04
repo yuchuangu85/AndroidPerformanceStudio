@@ -78,7 +78,6 @@ fn render(
     language: Language,
 ) -> fmt::Result {
     let title = Esc(language.text(TextKey::MemoryCompareReportTitle));
-    let devices = Esc(language.text(TextKey::MemoryCompareReportDevices));
     let raw = Esc(language.text(TextKey::MemoryCompareReportRaw));
     let state = language.text(if session.running() {
         TextKey::MemoryCompareRunning
@@ -106,104 +105,17 @@ fn render(
     }
     write!(
         html,
-        r##"<a id="nav-raw" href="#raw">{raw}</a></nav><main class="report-content" id="report-content" tabindex="0"><header><h1>{}</h1><dl><dt>{}</dt><dd>{}</dd><dt>{}</dt><dd>{}</dd><dt>{}</dt><dd>{}</dd></dl></header>"##,
+        r##"<a id="nav-notes" href="#notes">{}</a><a id="nav-raw" href="#raw">{raw}</a></nav><main class="report-content" id="report-content" tabindex="0"><header><h1>{}</h1><dl><dt>{}</dt><dd>{}</dd></dl></header>"##,
+        Esc(language.text(TextKey::MemoryCompareNotes)),
         title,
         Esc(language.text(TextKey::MemoryCompareReportSessionId)),
         session.id,
-        Esc(language.text(TextKey::MemoryCompareReportState)),
-        Esc(state),
-        Esc(language.text(TextKey::MemoryCompareReportElapsed)),
-        Time(elapsed)
     )?;
-    for key in [
-        TextKey::MemoryCompareObservationNote,
-        TextKey::MemoryCompareTimingNote,
-        TextKey::MemoryCompareMetricNote,
-    ] {
-        write!(html, "<p>{}</p>", Esc(language.text(key)))?;
-    }
-    write!(
-        html,
-        r##"<section id="devices"><h2>{devices}</h2><div class="table"><table><thead><tr><th>{}</th><th>PID</th><th>{}</th><th>{}</th><th>{}</th><th>{}</th></tr></thead><tbody>"##,
-        Esc(language.text(TextKey::MemoryCompareReportDevice)),
-        Esc(language.text(TextKey::MemoryCompareReportProcess)),
-        Esc(language.text(TextKey::MemoryCompareReportRetainedSamples)),
-        Esc(language.text(TextKey::MemoryCompareReportLastAttemptElapsed)),
-        Esc(language.text(TextKey::MemoryCompareReportLatestError))
-    )?;
-    for (index, series) in session.series.iter().enumerate() {
-        let target = &series.target;
-        let successes = series
-            .samples
-            .iter()
-            .filter(|s| s.metrics.is_some())
-            .count();
-        write!(
-            html,
-            "<tr><th scope=\"row\">{}{} <small>[{}]</small></th><td>{}</td><td>{}</td><td>{successes} / {}</td><td>",
-            Swatch(index),
-            Esc(&target.device_name),
-            Esc(&target.serial),
-            target.pid,
-            Esc(&target.process_name),
-            series.samples.len()
-        )?;
-        if let Some(sample) = series.samples.back() {
-            write!(html, "{}", Time(sample.elapsed))?;
-        } else {
-            html.write_str("&mdash;")?;
-        }
-        write!(
-            html,
-            "</td><td>{}</td></tr>",
-            Esc(series.error.as_deref().unwrap_or("—"))
-        )?;
-    }
-    html.write_str("</tbody></table></div>")?;
-    for (index, series) in session.series.iter().enumerate() {
-        render_attempts(html, index, series, language)?;
-    }
-    html.write_str("</section>")?;
+    render_overall(html, session, language)?;
 
     let first = elapsed.saturating_sub(HISTORY_WINDOW);
     let window = first..=elapsed;
     let statistics_range = session.display_range(elapsed);
-    write!(
-        html,
-        "<p class=\"analysis-mode\">{}</p><p>{}</p>",
-        Esc(language.text(match session.analysis.mode {
-            DisplayMode::Absolute => TextKey::MemoryCompareAbsolute,
-            DisplayMode::Delta => TextKey::MemoryCompareDeltaMode,
-        })),
-        Esc(&language.format(
-            TextKey::MemoryCompareSelectedRange,
-            &[
-                (
-                    "start",
-                    &format!("{:.3}", statistics_range.start.as_secs_f64())
-                ),
-                ("end", &format!("{:.3}", statistics_range.end.as_secs_f64())),
-            ]
-        )),
-    )?;
-    if let Some(cursor) = session.analysis.cursor {
-        write!(
-            html,
-            "<p>{}</p>",
-            Esc(&language.format(
-                TextKey::MemoryCompareCursor,
-                &[("time", &format!("{:.3}", cursor.as_secs_f64()))]
-            ))
-        )?;
-    }
-    write!(
-        html,
-        "<p>{} {} &ndash; {}. {}</p>",
-        Esc(language.text(TextKey::MemoryCompareReportChartWindow)),
-        Time(first),
-        Time(elapsed),
-        Esc(language.text(TextKey::MemoryCompareReportWindowNote))
-    )?;
     let mut metrics = BTreeSet::new();
     for key in session
         .series
@@ -224,7 +136,9 @@ fn render(
             r#"<section id="{id}" class="report-panel"><h2>{}</h2>"#,
             Esc(language.text(label))
         )?;
-        if matches!(section, MetricSection::Summary | MetricSection::Detail) {
+        if section == MetricSection::Summary {
+            render_devices(html, session, language)?;
+            render_analysis_context(html, session, statistics_range, &window, language)?;
             render_accounting(html, session, section, language)?;
         }
         let keys: Vec<_> = metrics
@@ -244,8 +158,23 @@ fn render(
                 elapsed,
                 language,
             )?;
+        } else if section == MetricSection::Summary {
+            for key in keys {
+                write!(
+                    html,
+                    "<article><h3>{} / {}</h3>",
+                    Esc(&key.category),
+                    Esc(&key.measure)
+                )?;
+                render_metric_analysis(html, session, key, statistics_range, elapsed, language)?;
+                html.write_str("</article>")?;
+            }
         } else {
-            html.write_str("<div class=\"metric-grid\">")?;
+            write!(
+                html,
+                "<div class=\"metric-grid\" style=\"--metric-min-width:{}px\">",
+                194 + session.series.len() * 144
+            )?;
             for key in keys {
                 render_metric(
                     html,
@@ -263,6 +192,26 @@ fn render(
     }
     write!(
         html,
+        "<section id=\"notes\" class=\"report-panel\"><h2>{}</h2><article class=\"notes-card\"><ol>",
+        Esc(language.text(TextKey::MemoryCompareNotes))
+    )?;
+    for key in [
+        TextKey::MemoryCompareIntro,
+        TextKey::MemoryCompareSelectedDevices,
+        TextKey::MemoryCompareMetricNote,
+        TextKey::MemoryCompareObservationNote,
+        TextKey::MemoryCompareTimingNote,
+    ] {
+        let text = if key == TextKey::MemoryCompareSelectedDevices {
+            language.format(key, &[("count", &session.series.len())])
+        } else {
+            language.text(key).to_owned()
+        };
+        write!(html, "<li>{}</li>", Esc(&text))?;
+    }
+    html.write_str("</ol></article></section>")?;
+    write!(
+        html,
         r#"<section id="raw" class="report-panel"><h2>{raw}</h2><div class="raw-comparison"><div class="raw-grid">"#
     )?;
     for (index, series) in session.series.iter().enumerate() {
@@ -270,7 +219,7 @@ fn render(
             html,
             "<details class=\"raw-device\" open><summary>{}{} · PID {}</summary><p class=\"raw-process\">{}</p>",
             Swatch(index),
-            Esc(&series.target.device_name),
+            Esc(device_name(series)),
             series.target.pid,
             Esc(&series.target.process_name),
         )?;
@@ -290,7 +239,235 @@ fn render(
         }
         html.write_str("</details>")?;
     }
-    html.write_str("</div></div></section></main></div></body></html>")
+    html.write_str("</div></div>")?;
+    for (index, series) in session.series.iter().enumerate() {
+        render_attempts(html, index, series, language)?;
+    }
+    write!(
+        html,
+        "</section></main><footer class=\"report-status\">{} · {}</footer></div></body></html>",
+        Esc(state),
+        Esc(&language.format(
+            TextKey::MemoryCompareElapsed,
+            &[
+                ("time", &format!("{:.3}", elapsed.as_secs_f64())),
+                ("window", &HISTORY_WINDOW.as_secs())
+            ],
+        ))
+    )
+}
+
+fn device_name(series: &Series) -> &str {
+    let suffix = format!(" ({})", series.target.serial);
+    series
+        .target
+        .device_name
+        .strip_suffix(&suffix)
+        .unwrap_or(&series.target.device_name)
+}
+
+fn comparison_start(
+    html: &mut BoundedHtml,
+    session: &Session,
+    class: &str,
+    language: Language,
+) -> fmt::Result {
+    write!(
+        html,
+        "<div class=\"table {class}\"><table class=\"comparison-table\" style=\"--columns:{}\"><thead><tr><th scope=\"col\">{}</th>",
+        session.series.len() + 1,
+        Esc(language.text(TextKey::MemoryCompareName))
+    )?;
+    for (index, series) in session.series.iter().enumerate() {
+        write!(
+            html,
+            "<th scope=\"col\"><span class=\"device-name\" style=\"color:{}\">{}{}</span></th>",
+            Color(index),
+            Swatch(index),
+            Esc(device_name(series))
+        )?;
+    }
+    html.write_str("</tr></thead><tbody>")
+}
+
+fn comparison_row(
+    html: &mut BoundedHtml,
+    title: &str,
+    values: impl IntoIterator<Item = Option<String>>,
+) -> fmt::Result {
+    write!(html, "<tr><th scope=\"row\">{}</th>", Esc(title))?;
+    for value in values {
+        html.write_str("<td>")?;
+        if let Some(value) = value {
+            write!(html, "{}", Esc(&value))?;
+        } else {
+            html.write_str("&mdash;")?;
+        }
+        html.write_str("</td>")?;
+    }
+    html.write_str("</tr>")
+}
+
+fn comparison_end(html: &mut BoundedHtml) -> fmt::Result {
+    html.write_str("</tbody></table></div>")
+}
+
+fn metric_text(
+    value: Option<i128>,
+    unit: MetricUnit,
+    signed: bool,
+    language: Language,
+) -> Option<String> {
+    value.map(|value| {
+        let number = match (unit, signed) {
+            (MetricUnit::Kib, true) => format!("{:+.2}", value as f64 / 1024.),
+            (MetricUnit::Kib, false) => format!("{:.2}", value as f64 / 1024.),
+            (MetricUnit::Count, true) => format!("{value:+}"),
+            (MetricUnit::Count, false) => value.to_string(),
+        };
+        format!(
+            "{number} {}",
+            language.text(match unit {
+                MetricUnit::Kib => TextKey::MemoryCompareMegabyte,
+                MetricUnit::Count => TextKey::MemoryCompareCount,
+            })
+        )
+    })
+}
+
+fn render_overall(html: &mut BoundedHtml, session: &Session, language: Language) -> fmt::Result {
+    comparison_start(html, session, "overall-values", language)?;
+    for measure in ["PSS", "RSS", "Swap PSS"] {
+        let key = MetricKey {
+            section: MetricSection::Summary,
+            category: "Total".into(),
+            measure: measure.into(),
+            unit: MetricUnit::Kib,
+        };
+        comparison_row(
+            html,
+            &format!("Total {measure}"),
+            session.series.iter().map(|series| {
+                metric_text(
+                    series.current_value(&key).map(i128::from),
+                    key.unit,
+                    false,
+                    language,
+                )
+            }),
+        )?;
+    }
+    comparison_end(html)
+}
+
+fn render_devices(html: &mut BoundedHtml, session: &Session, language: Language) -> fmt::Result {
+    write!(
+        html,
+        "<section id=\"devices\"><h3>{}</h3>",
+        Esc(language.text(TextKey::MemoryCompareReportDevices))
+    )?;
+    comparison_start(html, session, "device-comparison", language)?;
+    comparison_row(
+        html,
+        "PID",
+        session
+            .series
+            .iter()
+            .map(|series| Some(series.target.pid.to_string())),
+    )?;
+    comparison_row(
+        html,
+        language.text(TextKey::MemoryCompareReportProcess),
+        session
+            .series
+            .iter()
+            .map(|series| Some(series.target.process_name.clone())),
+    )?;
+    comparison_row(
+        html,
+        "serial",
+        session
+            .series
+            .iter()
+            .map(|series| Some(series.target.serial.clone())),
+    )?;
+    comparison_row(
+        html,
+        language.text(TextKey::MemoryCompareReportRetainedSamples),
+        session.series.iter().map(|series| {
+            Some(format!(
+                "{} / {}",
+                series
+                    .samples
+                    .iter()
+                    .filter(|sample| sample.metrics.is_some())
+                    .count(),
+                series.samples.len()
+            ))
+        }),
+    )?;
+    comparison_row(
+        html,
+        language.text(TextKey::MemoryCompareReportLastAttemptElapsed),
+        session.series.iter().map(|series| {
+            series
+                .samples
+                .back()
+                .map(|sample| Time(sample.elapsed).to_string())
+        }),
+    )?;
+    comparison_row(
+        html,
+        language.text(TextKey::MemoryCompareReportLatestError),
+        session.series.iter().map(|series| series.error.clone()),
+    )?;
+    comparison_end(html)?;
+    html.write_str("</section>")
+}
+
+fn render_analysis_context(
+    html: &mut BoundedHtml,
+    session: &Session,
+    statistics_range: TimeRange,
+    window: &RangeInclusive<Duration>,
+    language: Language,
+) -> fmt::Result {
+    write!(
+        html,
+        "<div class=\"analysis-context\"><p class=\"analysis-mode\">{}</p><p>{}</p>",
+        Esc(language.text(match session.analysis.mode {
+            DisplayMode::Absolute => TextKey::MemoryCompareAbsolute,
+            DisplayMode::Delta => TextKey::MemoryCompareDeltaMode,
+        })),
+        Esc(&language.format(
+            TextKey::MemoryCompareSelectedRange,
+            &[
+                (
+                    "start",
+                    &format!("{:.3}", statistics_range.start.as_secs_f64())
+                ),
+                ("end", &format!("{:.3}", statistics_range.end.as_secs_f64()))
+            ]
+        ))
+    )?;
+    if let Some(cursor) = session.analysis.cursor {
+        write!(
+            html,
+            "<p>{}</p>",
+            Esc(&language.format(
+                TextKey::MemoryCompareCursor,
+                &[("time", &format!("{:.3}", cursor.as_secs_f64()))]
+            ))
+        )?;
+    }
+    write!(
+        html,
+        "<p>{} {} &ndash; {}. {}</p></div>",
+        Esc(language.text(TextKey::MemoryCompareReportChartWindow)),
+        Time(*window.start()),
+        Time(*window.end()),
+        Esc(language.text(TextKey::MemoryCompareReportWindowNote))
+    )
 }
 
 /// Keep each device's actual observation interval; shared chart positions are
@@ -305,7 +482,7 @@ fn render_attempts(
         html,
         "<details class=\"attempt-evidence\"><summary>{}{} · {}</summary>",
         Swatch(index),
-        Esc(&series.target.device_name),
+        Esc(device_name(series)),
         Esc(language.text(TextKey::MemoryCompareReportAttempts)),
     )?;
     match &series.identity {
@@ -378,13 +555,6 @@ fn window_samples<'a>(
         .filter(|s| window.contains(&s.elapsed))
 }
 
-fn display_value(value: u64, unit: MetricUnit) -> String {
-    match unit {
-        MetricUnit::Kib => format!("{:.2}", value as f64 / 1024.0),
-        MetricUnit::Count => value.to_string(),
-    }
-}
-
 fn render_objects_table(
     html: &mut BoundedHtml,
     session: &Session,
@@ -394,55 +564,34 @@ fn render_objects_table(
     elapsed: Duration,
     language: Language,
 ) -> fmt::Result {
-    let series = &session.series;
-    write!(
-        html,
-        "<article class=\"objects-table\"><div class=\"table\"><table><thead><tr><th>{}</th>",
-        Esc(language.text(TextKey::MemoryCompareReportMetric)),
-    )?;
-    for (index, device) in series.iter().enumerate() {
-        write!(
-            html,
-            "<th>{}{}</th>",
-            Swatch(index),
-            Esc(&device.target.device_name)
-        )?;
-    }
-    html.write_str("</tr></thead><tbody>")?;
+    html.write_str("<article class=\"objects-table\">")?;
+    comparison_start(html, session, "object-values", language)?;
     for key in keys {
-        write!(
+        comparison_row(
             html,
-            "<tr><th scope=\"row\">{} / {} <small>({})</small></th>",
-            Esc(&key.category),
-            Esc(&key.measure),
-            Esc(language.text(match key.unit {
-                MetricUnit::Kib => TextKey::MemoryCompareMegabyte,
-                MetricUnit::Count => TextKey::MemoryCompareCount,
-            })),
+            &format!("{} / {}", key.category, key.measure),
+            session.series.iter().map(|device| {
+                let value = device
+                    .error
+                    .is_none()
+                    .then(|| {
+                        window_samples(device, window)
+                            .next_back()
+                            .and_then(|sample| {
+                                metric_value(device, key, sample, session.analysis.mode)
+                            })
+                    })
+                    .flatten();
+                metric_text(
+                    value,
+                    key.unit,
+                    session.analysis.mode == DisplayMode::Delta,
+                    language,
+                )
+            }),
         )?;
-        for (index, device) in series.iter().enumerate() {
-            let value = device
-                .error
-                .is_none()
-                .then(|| {
-                    window_samples(device, window)
-                        .next_back()
-                        .and_then(|sample| metric_value(device, key, sample, session.analysis.mode))
-                })
-                .flatten();
-            match value {
-                Some(value) => write!(
-                    html,
-                    "<td style=\"color:{}\">{}</td>",
-                    Color(index),
-                    display_signed(value, key.unit)
-                )?,
-                None => html.write_str("<td>&mdash;</td>")?,
-            }
-        }
-        html.write_str("</tr>")?;
     }
-    html.write_str("</tbody></table></div>")?;
+    comparison_end(html)?;
     for key in keys {
         write!(
             html,
@@ -453,20 +602,6 @@ fn render_objects_table(
         render_metric_analysis(html, session, key, statistics_range, elapsed, language)?;
     }
     html.write_str("</article>")
-}
-
-fn display_signed(value: i128, unit: MetricUnit) -> String {
-    match unit {
-        MetricUnit::Kib => format!("{:.2}", value as f64 / 1024.0),
-        MetricUnit::Count => value.to_string(),
-    }
-}
-
-fn write_optional(html: &mut BoundedHtml, value: Option<i128>, unit: MetricUnit) -> fmt::Result {
-    match value {
-        Some(value) => html.write_str(&display_signed(value, unit)),
-        None => html.write_str("&mdash;"),
-    }
 }
 
 fn plot_x(time: Duration, first: Duration, last: Duration) -> u32 {
@@ -580,46 +715,7 @@ fn render_metric(
         let x = plot_x(cursor, first, last);
         write!(html, r#"<path class="shared-cursor" d="M{x} 24V168"/>"#)?;
     }
-    write!(
-        html,
-        "</svg><div class=\"table latest-observations\"><table><thead><tr><th>{}</th><th>{}</th><th>{}</th><th>{}</th></tr></thead><tbody>",
-        Esc(language.text(TextKey::MemoryCompareReportDevice)),
-        Esc(language.text(TextKey::MemoryCompareReportAtLastAttempt)),
-        Esc(language.text(TextKey::MemoryCompareReportLatestValue)),
-        Esc(language.text(TextKey::MemoryCompareReportValueCount)),
-    )?;
-    for (index, device) in series.iter().enumerate() {
-        let mut values = window_samples(device, window).rev().filter_map(|point| {
-            Some((
-                point.elapsed,
-                metric_value(device, key, point, session.analysis.mode)?,
-            ))
-        });
-        let latest = values.next();
-        let current = window_samples(device, window)
-            .next_back()
-            .and_then(|point| metric_value(device, key, point, session.analysis.mode));
-        write!(
-            html,
-            "<tr><th scope=\"row\">{}{} <small>[{}]</small></th><td>",
-            Swatch(index),
-            Esc(&device.target.device_name),
-            Esc(&device.target.serial)
-        )?;
-        write_optional(html, current, key.unit)?;
-        html.write_str("</td><td>")?;
-        if let Some((time, value)) = latest {
-            write!(html, "{} ({})", display_signed(value, key.unit), Time(time))?;
-        } else {
-            html.write_str("&mdash;")?;
-        }
-        write!(
-            html,
-            "</td><td>{}</td></tr>",
-            usize::from(latest.is_some()) + values.count()
-        )?;
-    }
-    html.write_str("</tbody></table></div>")?;
+    html.write_str("</svg>")?;
     render_metric_analysis(html, session, key, statistics_range, elapsed, language)?;
     html.write_str("</article>")
 }
@@ -632,92 +728,154 @@ fn render_metric_analysis(
     elapsed: Duration,
     language: Language,
 ) -> fmt::Result {
-    html.write_str("<div class=\"table metric-analysis\"><table><thead><tr>")?;
+    comparison_start(html, session, "metric-analysis", language)?;
+    let summaries: Vec<_> = session
+        .series
+        .iter()
+        .map(|device| metric_summary(device, key, range))
+        .collect();
     for label in [
-        TextKey::MemoryCompareReportDevice,
         TextKey::MemoryCompareCurrent,
         TextKey::MemoryCompareBaseline,
         TextKey::MemoryCompareDelta,
         TextKey::MemoryComparePeak,
         TextKey::MemoryCompareMinimum,
-        TextKey::MemoryCompareMean,
-        TextKey::MemoryCompareReportValueCount,
     ] {
-        write!(html, "<th>{}</th>", Esc(language.text(label)))?;
-    }
-    html.write_str("</tr></thead><tbody>")?;
-    for (index, device) in session.series.iter().enumerate() {
-        let summary = metric_summary(device, key, range);
-        write!(
+        comparison_row(
             html,
-            "<tr><th>{}{}</th>",
-            Swatch(index),
-            Esc(&device.target.device_name)
+            language.text(label),
+            summaries.iter().map(|summary| {
+                let value = match label {
+                    TextKey::MemoryCompareCurrent => summary.current.map(i128::from),
+                    TextKey::MemoryCompareBaseline => summary.baseline.map(i128::from),
+                    TextKey::MemoryCompareDelta => summary.delta,
+                    TextKey::MemoryComparePeak => summary.peak.map(i128::from),
+                    TextKey::MemoryCompareMinimum => summary.minimum.map(i128::from),
+                    _ => unreachable!(),
+                };
+                metric_text(
+                    value,
+                    key.unit,
+                    label == TextKey::MemoryCompareDelta,
+                    language,
+                )
+            }),
         )?;
-        for value in [
-            summary.current.map(i128::from),
-            summary.baseline.map(i128::from),
-            summary.delta,
-            summary.peak.map(i128::from),
-            summary.minimum.map(i128::from),
-        ] {
-            html.write_str("<td>")?;
-            write_optional(html, value, key.unit)?;
-            html.write_str("</td>")?;
-        }
-        match summary.mean {
-            Some(value) => write!(
-                html,
-                "<td>{:.2}</td>",
-                if key.unit == MetricUnit::Kib {
+    }
+    comparison_row(
+        html,
+        language.text(TextKey::MemoryCompareMean),
+        summaries.iter().map(|summary| {
+            summary.mean.map(|value| {
+                let value = if key.unit == MetricUnit::Kib {
                     value / 1024.
                 } else {
                     value
-                }
-            )?,
-            None => html.write_str("<td>&mdash;</td>")?,
-        }
-        write!(
+                };
+                format!(
+                    "{value:.2} {}",
+                    language.text(match key.unit {
+                        MetricUnit::Kib => TextKey::MemoryCompareMegabyte,
+                        MetricUnit::Count => TextKey::MemoryCompareCount,
+                    })
+                )
+            })
+        }),
+    )?;
+    comparison_row(
+        html,
+        language.text(TextKey::MemoryCompareSampleCoverage),
+        summaries
+            .iter()
+            .map(|summary| Some(format!("{} / {}", summary.observed, summary.attempts))),
+    )?;
+    let window = elapsed.saturating_sub(HISTORY_WINDOW)..=elapsed;
+    let latest: Vec<_> = session
+        .series
+        .iter()
+        .map(|series| {
+            window_samples(series, &window).rev().find_map(|point| {
+                metric_value(series, key, point, session.analysis.mode).map(|value| (point, value))
+            })
+        })
+        .collect();
+    comparison_row(
+        html,
+        language.text(TextKey::MemoryCompareLatestValid),
+        latest.iter().map(|latest| {
+            latest.and_then(|(_, value)| {
+                metric_text(
+                    Some(value),
+                    key.unit,
+                    session.analysis.mode == DisplayMode::Delta,
+                    language,
+                )
+            })
+        }),
+    )?;
+    comparison_row(
+        html,
+        language.text(TextKey::MemoryCompareLatestValidInterval),
+        latest.iter().map(|latest| {
+            latest.map(|(point, _)| format!("{}–{}", Time(point.started), Time(point.elapsed)))
+        }),
+    )?;
+    if session
+        .series
+        .iter()
+        .any(|series| series.baseline.is_some())
+    {
+        comparison_row(
             html,
-            "<td>{}</td></tr>",
-            Esc(&language.format(
-                TextKey::MemoryCompareObservedAttempts,
-                &[
-                    ("observed", &summary.observed),
-                    ("attempts", &summary.attempts)
-                ]
-            ))
+            language.text(TextKey::MemoryCompareBaselineInterval),
+            session.series.iter().map(|series| {
+                series
+                    .baseline
+                    .as_ref()
+                    .map(|point| format!("{}–{}", Time(point.started), Time(point.elapsed)))
+            }),
         )?;
     }
-    html.write_str("</tbody></table></div>")?;
     let reference = session.analysis.cursor.unwrap_or(elapsed);
+    if let Some(cursor) = session.analysis.cursor {
+        comparison_row(
+            html,
+            language.text(TextKey::MemoryCompareCursorValue),
+            session.series.iter().map(|series| {
+                metric_text(
+                    point_at(series, cursor)
+                        .and_then(|point| metric_value(series, key, point, session.analysis.mode)),
+                    key.unit,
+                    session.analysis.mode == DisplayMode::Delta,
+                    language,
+                )
+            }),
+        )?;
+        comparison_row(
+            html,
+            language.text(TextKey::MemoryCompareCursorInterval),
+            session.series.iter().map(|series| {
+                point_at(series, cursor)
+                    .map(|point| format!("{}–{}", Time(point.started), Time(point.elapsed)))
+            }),
+        )?;
+    }
+    comparison_end(html)?;
     if let Some(cursor) = session.analysis.cursor {
         write!(
             html,
-            "<div class=\"cursor-evidence\"><p>{}</p>",
+            "<div class=\"cursor-evidence\"><p>{}</p></div>",
             Esc(&language.format(
                 TextKey::MemoryCompareCursor,
                 &[("time", &format!("{:.3}", cursor.as_secs_f64()))]
             ))
         )?;
-        for device in &session.series {
-            write!(html, "<p>{}: ", Esc(&device.target.device_name))?;
-            let attempt = point_at(device, cursor);
-            let value =
-                attempt.and_then(|point| metric_value(device, key, point, session.analysis.mode));
-            write_optional(html, value, key.unit)?;
-            if let Some(point) = attempt {
-                write!(html, " ({}–{})", Time(point.started), Time(point.elapsed))?;
-            }
-            html.write_str("</p>")?;
-        }
-        html.write_str("</div>")?;
     }
     if let Some(first) = session.series.first().filter(|_| session.series.len() > 1) {
         html.write_str("<div class=\"instant-differences\">")?;
         for other in session.series.iter().skip(1) {
             let value = match pair_difference(first, other, key, reference) {
-                Ok(value) => display_signed(value, key.unit),
+                Ok(value) => metric_text(Some(value), key.unit, true, language).unwrap(),
                 Err(PairIssue::TimeSkew) => {
                     language.text(TextKey::MemoryCompareTimeSkew).to_owned()
                 }
@@ -734,8 +892,8 @@ fn render_metric_analysis(
                 Esc(&language.format(
                     TextKey::MemoryCompareInstantDifference,
                     &[
-                        ("left", &first.target.device_name),
-                        ("right", &other.target.device_name),
+                        ("left", &device_name(first)),
+                        ("right", &device_name(other)),
                         ("value", &value)
                     ]
                 ))
@@ -752,59 +910,142 @@ fn render_accounting(
     section: MetricSection,
     language: Language,
 ) -> fmt::Result {
-    for (index, device) in session.series.iter().enumerate() {
-        if let Some(parts) = pss_breakdown(device, section) {
-            write!(
+    let parts: Vec<_> = session
+        .series
+        .iter()
+        .map(|device| pss_breakdown(device, section))
+        .collect();
+    let keys: BTreeSet<_> = parts
+        .iter()
+        .flatten()
+        .flat_map(|parts| &parts.rows)
+        .map(|row| &row.key)
+        .collect();
+    write!(
+        html,
+        "<article class=\"pss-accounting\"><h3>{}</h3><p>{}</p><div class=\"table\"><table class=\"comparison-table\" style=\"--columns:{}\"><thead><tr><th scope=\"col\" rowspan=\"2\">{}</th>",
+        Esc(language.text(TextKey::MemoryCompareShare)),
+        Esc(language.text(TextKey::MemoryCompareAccountingNote)),
+        session.series.len() * 2 + 1,
+        Esc(language.text(TextKey::MemoryCompareName))
+    )?;
+    for (index, series) in session.series.iter().enumerate() {
+        write!(
+            html,
+            "<th scope=\"colgroup\" colspan=\"2\"><span class=\"device-name\" style=\"color:{}\">{}{}</span></th>",
+            Color(index),
+            Swatch(index),
+            Esc(device_name(series))
+        )?;
+    }
+    html.write_str("</tr><tr>")?;
+    for _ in &session.series {
+        write!(
+            html,
+            "<th scope=\"col\">{}</th><th scope=\"col\">{}</th>",
+            Esc(language.text(TextKey::MemoryComparePssValue)),
+            Esc(language.text(TextKey::MemoryComparePercentage))
+        )?;
+    }
+    html.write_str("</tr></thead><tbody>")?;
+    comparison_row(
+        html,
+        language.text(TextKey::MemoryCompareTotalPss),
+        parts.iter().flat_map(|parts| {
+            let parts = parts.as_ref();
+            [
+                metric_text(
+                    parts.map(|parts| parts.total.into()),
+                    MetricUnit::Kib,
+                    false,
+                    language,
+                ),
+                parts.and_then(|parts| (parts.total != 0).then_some("100.00%".to_owned())),
+            ]
+        }),
+    )?;
+    for key in keys {
+        comparison_row(
+            html,
+            &key.category,
+            parts.iter().flat_map(|parts| {
+                let row = parts
+                    .as_ref()
+                    .and_then(|parts| parts.rows.iter().find(|row| row.key == *key));
+                [
+                    metric_text(
+                        row.map(|row| row.value.into()),
+                        MetricUnit::Kib,
+                        false,
+                        language,
+                    ),
+                    row.and_then(|row| row.percent.map(|percent| format!("{percent:.2}%"))),
+                ]
+            }),
+        )?;
+    }
+    comparison_row(
+        html,
+        language.text(TextKey::MemoryCompareAccountingDifference),
+        parts.iter().flat_map(|parts| {
+            let parts = parts.as_ref();
+            [
+                metric_text(
+                    parts.map(|parts| parts.difference),
+                    MetricUnit::Kib,
+                    true,
+                    language,
+                ),
+                parts.and_then(|parts| {
+                    (parts.total != 0).then(|| {
+                        format!(
+                            "{:+.2}%",
+                            parts.difference as f64 * 100. / parts.total as f64
+                        )
+                    })
+                }),
+            ]
+        }),
+    )?;
+    comparison_end(html)?;
+    html.write_str("</article>")?;
+    let growth: Vec<_> = session
+        .series
+        .iter()
+        .map(|series| top_growth(series, section, 5))
+        .collect();
+    let keys: BTreeSet<_> = growth.iter().flatten().map(|row| &row.key).collect();
+    if !keys.is_empty() {
+        write!(
+            html,
+            "<article class=\"top-growth\"><h3>{}</h3>",
+            Esc(language.text(TextKey::MemoryCompareTopGrowth))
+        )?;
+        comparison_start(html, session, "growth-comparison", language)?;
+        for key in keys {
+            comparison_row(
                 html,
-                "<details class=\"pss-accounting\" open><summary>{}{} · {}</summary><div class=\"table\"><table><thead><tr><th>{}</th><th>{}</th><th>{}</th></tr></thead><tbody>",
-                Swatch(index),
-                Esc(&device.target.device_name),
-                Esc(language.text(TextKey::MemoryCompareTotalPss)),
-                Esc(language.text(TextKey::MemoryCompareReportMetric)),
-                Esc(language.text(TextKey::MemoryCompareCurrent)),
-                Esc(language.text(TextKey::MemoryCompareShare))
-            )?;
-            for row in &parts.rows {
-                write!(
-                    html,
-                    "<tr><th>{}</th><td>{}</td><td>",
-                    Esc(&row.key.category),
-                    display_value(row.value, MetricUnit::Kib)
-                )?;
-                match row.percent {
-                    Some(percent) => write!(html, "{percent:.2}%")?,
-                    None => html.write_str("&mdash;")?,
-                }
-                html.write_str("</td></tr>")?;
-            }
-            write!(
-                html,
-                "<tr><th>{}</th><td>{}</td><td>—</td></tr><tr><th>{}</th><td>{}</td><td>—</td></tr></tbody></table></div></details>",
-                Esc(language.text(TextKey::MemoryCompareTotalPss)),
-                display_value(parts.total, MetricUnit::Kib),
-                Esc(language.text(TextKey::MemoryCompareAccountingDifference)),
-                display_signed(parts.difference, MetricUnit::Kib)
+                &key.category,
+                session.series.iter().map(|series| {
+                    // Ranking selects rows, not whether another device has data.
+                    let delta = series
+                        .samples
+                        .back()
+                        .zip(series.baseline.as_ref())
+                        .filter(|(current, baseline)| {
+                            series.error.is_none()
+                                && current.accounting.contains(key)
+                                && baseline.accounting.contains(key)
+                        })
+                        .and_then(|(current, _)| {
+                            metric_value(series, key, current, DisplayMode::Delta)
+                        });
+                    metric_text(delta, key.unit, true, language)
+                }),
             )?;
         }
-        let growth = top_growth(device, section, 5);
-        if !growth.is_empty() {
-            write!(
-                html,
-                "<details class=\"top-growth\" open><summary>{}{} · {}</summary><ol>",
-                Swatch(index),
-                Esc(&device.target.device_name),
-                Esc(language.text(TextKey::MemoryCompareTopGrowth))
-            )?;
-            for row in growth {
-                write!(
-                    html,
-                    "<li>{}: {}</li>",
-                    Esc(&row.key.category),
-                    display_signed(row.delta, MetricUnit::Kib)
-                )?;
-            }
-            html.write_str("</ol></details>")?;
-        }
+        comparison_end(html)?;
+        html.write_str("</article>")?;
     }
     Ok(())
 }
@@ -859,16 +1100,15 @@ impl fmt::Display for Swatch {
 
 const CSS: &str = r#"
 *{box-sizing:border-box}html,body{margin:0;height:100%;overflow:hidden}body{background:#f8fafc;color:#172033;font:14px system-ui,sans-serif;overflow-wrap:anywhere}
-.report-shell{display:grid;grid-template-columns:220px minmax(0,1fr);height:100vh;height:100dvh;overflow:hidden}.report-nav{height:100%;overflow:hidden;display:flex;flex-direction:column;gap:6px;padding:24px 12px;border-right:1px solid #dbe3ef;background:#eef2f7}.report-nav a{display:block;color:#174eb2;text-decoration:none;padding:12px;border-radius:6px;line-height:1.4}.report-nav a:hover{background:#dfe8f6}.report-nav a:focus-visible{outline:2px solid #174eb2;outline-offset:-2px}.report-content{min-width:0;min-height:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;padding:clamp(12px,2vw,28px)}
+.report-shell{display:grid;grid-template-columns:220px minmax(0,1fr);grid-template-rows:minmax(0,1fr) 32px;height:100vh;height:100dvh;overflow:hidden}.report-nav{grid-row:1/-1;height:100%;overflow:hidden;display:flex;flex-direction:column;gap:6px;padding:24px 12px;border-right:1px solid #dbe3ef;background:#f4f4f5}.report-nav a{display:block;color:#174eb2;text-decoration:none;padding:12px;border-radius:6px;line-height:1.4}.report-nav a:hover{background:#dfe8f6}.report-nav a:focus-visible{outline:2px solid #174eb2;outline-offset:-2px}.report-content{min-width:0;min-height:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;padding:clamp(12px,2vw,28px)}.report-status{grid-column:2;min-width:0;padding:7px 12px;border-top:1px solid #dbe3ef;background:#f4f4f5;font-size:12px;white-space:nowrap;overflow:auto}
 dl{display:flex;flex-wrap:wrap;gap:8px 14px}dt,small{color:#475569}dd{margin:0 16px 0 0;font-weight:600}
 .report-panel{display:none}.report-content:not(:has(.report-panel:target)) #summary{display:block}.report-content:has(.report-panel:target) .report-panel{display:none}.report-content:has(.report-panel:target) .report-panel:target{display:block}
-body:not(:has(.report-panel:target)) #nav-summary,body:has(#summary:target) #nav-summary,body:has(#detail:target) #nav-detail,body:has(#objects:target) #nav-objects,body:has(#sql:target) #nav-sql,body:has(#budget:target) #nav-budget,body:has(#raw:target) #nav-raw{background:#d6e4fc;color:#123c80;font-weight:600}
+body:not(:has(.report-panel:target)) #nav-summary,body:has(#summary:target) #nav-summary,body:has(#detail:target) #nav-detail,body:has(#objects:target) #nav-objects,body:has(#sql:target) #nav-sql,body:has(#budget:target) #nav-budget,body:has(#notes:target) #nav-notes,body:has(#raw:target) #nav-raw{background:#d6e4fc;color:#123c80;font-weight:600}
 @media(max-width:700px){.report-shell{grid-template-columns:140px minmax(0,1fr)}.report-nav{padding:12px 6px}.report-nav a{padding:8px 6px;font-size:12px}}@media(max-height:480px){.report-nav{padding-top:8px;gap:2px}.report-nav a{padding-top:4px;padding-bottom:4px}}
 @media print{html,body{height:auto;overflow:visible}.report-shell{display:block;height:auto;overflow:visible}.report-nav{display:none}.report-content{overflow:visible}.report-content .report-panel,#summary,.report-content:has(.report-panel:target) .report-panel{display:block}}
-section,article,details{margin:16px 0}article,details,.table{background:white;border:1px solid #dbe3ef;border-radius:8px}article,details{padding:12px}article h3{margin:0}article .table{border:0}.table{overflow:auto}.metric-grid{display:grid;grid-template-columns:repeat(3,minmax(0,1fr));gap:16px;align-items:start}.metric-grid article{min-width:0;margin:0}.objects-table{margin-top:16px}
-table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}th,td{text-align:left;padding:8px 12px;border-bottom:1px solid #e2e8f0;min-width:70px;overflow-wrap:anywhere}.objects-table th,.objects-table td{min-width:220px}.objects-table th:first-child{min-width:260px}.objects-table th+th,.objects-table td+td{border-left:1px solid #dbe3ef}
-svg{display:block;width:100%;height:auto}svg text{fill:#475569;font-size:18px}.y-tick{font-size:22px;font-variant-numeric:tabular-nums}.axis-unit{font-size:18px}.axis,.grid,.series{fill:none}.axis{stroke:#64748b}.grid{stroke:#e2e8f0}.selected-range{fill:#d6e4fc;fill-opacity:.45}.shared-cursor{stroke:#334155;stroke-width:1.5;stroke-dasharray:4 3;fill:none}.zero-axis{stroke:#64748b;stroke-dasharray:3 3;fill:none}.latest-observations table{min-width:460px}.metric-analysis table{min-width:920px}.latest-observations th,.metric-analysis th{overflow-wrap:normal;word-break:normal}.latest-observations th:first-child,.latest-observations td:first-child{min-width:150px}.metric-analysis th,.metric-analysis td{min-width:110px}.series{stroke-width:2;stroke-linejoin:round;stroke-linecap:round}.swatch{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px}
-@media(max-width:1050px){.metric-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}@media(max-width:700px){.metric-grid{grid-template-columns:minmax(0,1fr)}}
+section,article,details{margin:16px 0}article,details,.table{background:white;border:1px solid #dbe3ef;border-radius:8px}article,details{padding:12px}article h3{margin:0}article .table{border:0}.table{overflow:auto}.metric-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,var(--metric-min-width)),1fr));gap:16px;align-items:start}.metric-grid article{min-width:0;margin:0}.objects-table{margin-top:16px}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}th,td{text-align:left;padding:8px 12px;border-bottom:1px solid #e2e8f0;min-width:70px;overflow-wrap:anywhere}.comparison-table{table-layout:fixed;min-width:calc(var(--columns)*144px)}.comparison-table thead th{text-align:center;background:#f4f4f5;font-weight:600}.comparison-table tbody td{text-align:right;overflow-wrap:normal;word-break:normal}.comparison-table thead tr:first-child th:first-child,.comparison-table tbody th{width:170px}.comparison-table th,.comparison-table td{border-right:1px solid #e2e8f0}.device-name{display:inline-flex;align-items:center;justify-content:center;max-width:100%}.device-name .swatch{flex-shrink:0}.notes-card li{padding-left:4px;margin:12px 0;line-height:1.6}
+svg{display:block;width:100%;height:auto}svg text{fill:#475569;font-size:18px}.y-tick{font-size:22px;font-variant-numeric:tabular-nums}.axis-unit{font-size:18px}.axis,.grid,.series{fill:none}.axis{stroke:#64748b}.grid{stroke:#e2e8f0}.selected-range{fill:#d6e4fc;fill-opacity:.45}.shared-cursor{stroke:#334155;stroke-width:1.5;stroke-dasharray:4 3;fill:none}.zero-axis{stroke:#64748b;stroke-dasharray:3 3;fill:none}.series{stroke-width:2;stroke-linejoin:round;stroke-linecap:round}.swatch{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px}
 summary{cursor:pointer;font-weight:600}pre{white-space:pre-wrap;overflow:auto;max-height:32em;background:#f1f5f9;padding:10px}
 .raw-comparison{max-width:100%;overflow-x:auto}.raw-grid{display:flex;flex-wrap:nowrap;gap:16px;align-items:start}.raw-device{flex:1 0 520px;min-width:520px;min-inline-size:520px;margin:0;overflow:hidden}.raw-device summary,.raw-process{overflow-wrap:anywhere}.raw-device pre{white-space:pre;overflow-wrap:normal;word-break:normal;tab-size:8;font:12px/1.5 ui-monospace,Consolas,monospace;overflow:auto;max-height:none;margin-bottom:0}
 "#;
@@ -919,10 +1159,31 @@ mod tests {
         }
     }
 
+    fn panel<'a>(html: &'a str, id: &str) -> &'a str {
+        html.split(&format!("<section id=\"{id}\" class=\"report-panel\">"))
+            .nth(1)
+            .unwrap()
+            .split("</section><section id=")
+            .next()
+            .unwrap()
+    }
+
+    fn assert_row(html: &str, label: TextKey, values: &[&str]) {
+        let mut row = format!(
+            "<tr><th scope=\"row\">{}</th>",
+            Language::English.text(label)
+        );
+        for value in values {
+            write!(row, "<td>{value}</td>").unwrap();
+        }
+        row.push_str("</tr>");
+        assert!(html.contains(&row), "missing comparison row: {row}");
+    }
+
     #[test]
     fn snapshot_contains_sections_gaps_exact_values_and_safe_text() {
         let mut session = session(2);
-        let key = key(MetricSection::Summary, "Vendor <extra> \"'");
+        let key = key(MetricSection::Detail, "Vendor <extra> \"'");
         session.series[0].samples.extend([
             sample(2, Some(BTreeMap::from([(key.clone(), 0)]))),
             sample(3, Some(BTreeMap::new())), // Omitted metric, not zero.
@@ -953,7 +1214,21 @@ mod tests {
         assert!(
             html.contains("<pre>\n\n&lt;/pre&gt;&lt;script&gt;alert(1)&lt;/script&gt;&amp;</pre>")
         );
-        assert!(html.contains("<td>&mdash;</td><td>18014398509481984.00 (8.000 s)</td><td>2</td>"));
+        assert_row(
+            &html,
+            TextKey::MemoryCompareCurrent,
+            &["&mdash;", "0.00 MiB"],
+        );
+        assert_row(
+            &html,
+            TextKey::MemoryCompareLatestValid,
+            &["18014398509481984.00 MiB", "0.00 MiB"],
+        );
+        assert_row(
+            &html,
+            TextKey::MemoryCompareLatestValidInterval,
+            &["8.000 s–8.000 s", "7.000 s–7.000 s"],
+        );
         assert!(html.contains("M301 168h.01M301 168M633 24h.01M633 24"));
         assert!(html.contains("M412 168h.01M412 168M578 168h.01M578 168"));
         assert!(html.contains(&format!("stroke=\"{}\"", Color(1))));
@@ -1050,12 +1325,12 @@ mod tests {
             .samples
             .push_back(sample(1, Some(BTreeMap::from([(keys[0].clone(), 0)]))));
         let html = render_html(&session, Duration::from_secs(2), Language::English).unwrap();
-        assert_eq!(html.matches("<svg ").count(), 4);
+        assert_eq!(html.matches("<svg ").count(), 0);
         for measure in ["PSS", "RSS", "Swap PSS", "Heap Alloc"] {
-            assert!(html.contains(&format!("<h3>Total / {measure} ")));
+            assert!(html.contains(&format!("<h3>Total / {measure}</h3>")));
         }
         assert!(
-            html.contains("<td>0.00</td>"),
+            html.contains("<td>0.00 MiB</td>"),
             "reported zero stays a value"
         );
         assert!(
@@ -1066,17 +1341,30 @@ mod tests {
     }
 
     #[test]
-    fn report_navigation_is_fixed_and_switches_six_independent_panels() {
+    fn report_navigation_is_fixed_and_switches_seven_ordered_independent_panels() {
         let html = render_html(&session(2), Duration::from_secs(10), Language::English).unwrap();
         assert!(html.contains("<div class=\"report-shell\">"));
         assert!(html.contains("<nav class=\"report-nav\""));
         assert!(
             html.contains("<main class=\"report-content\" id=\"report-content\" tabindex=\"0\">")
         );
-        assert_eq!(html.matches("class=\"report-panel\"").count(), 6);
-        for id in ["summary", "detail", "objects", "sql", "budget", "raw"] {
-            assert!(html.contains(&format!("id=\"nav-{id}\" href=\"#{id}\"")));
-            assert!(html.contains(&format!("<section id=\"{id}\" class=\"report-panel\">")));
+        assert_eq!(html.matches("class=\"report-panel\"").count(), 7);
+        let mut previous_nav = 0;
+        let mut previous_panel = 0;
+        for id in [
+            "summary", "detail", "objects", "sql", "budget", "notes", "raw",
+        ] {
+            let nav = html
+                .find(&format!("id=\"nav-{id}\" href=\"#{id}\""))
+                .unwrap();
+            let panel = html
+                .find(&format!("<section id=\"{id}\" class=\"report-panel\">"))
+                .unwrap();
+            assert!(nav > previous_nav, "navigation order: {id}");
+            assert!(panel > previous_panel, "panel order: {id}");
+            previous_nav = nav;
+            previous_panel = panel;
+            assert!(CSS.contains(&format!("body:has(#{id}:target) #nav-{id}")));
         }
         assert!(!html.contains("href=\"#devices\""));
         assert!(html.contains(
@@ -1116,7 +1404,8 @@ mod tests {
             assert!(!section.contains("<unsafe>"));
             assert!(html.contains(".raw-grid{display:flex;flex-wrap:nowrap;"));
             assert!(html.contains(".raw-device pre{white-space:pre;"));
-            assert!(html.ends_with("</div></div></section></main></div></body></html>"));
+            assert!(html.ends_with("</footer></div></body></html>"));
+            assert!(section.contains("</section></main><footer class=\"report-status\">"));
         }
     }
 
@@ -1126,7 +1415,7 @@ mod tests {
         session.series[0].samples.push_back(sample(
             70,
             Some(BTreeMap::from([(
-                key(MetricSection::Summary, "Stale metric"),
+                key(MetricSection::Detail, "Stale metric"),
                 999,
             )])),
         ));
@@ -1135,14 +1424,14 @@ mod tests {
             sample(
                 80,
                 Some(BTreeMap::from([(
-                    key(MetricSection::Summary, "Visible metric"),
+                    key(MetricSection::Detail, "Visible metric"),
                     5,
                 )])),
             ),
             sample(
                 201,
                 Some(BTreeMap::from([(
-                    key(MetricSection::Summary, "Future metric"),
+                    key(MetricSection::Detail, "Future metric"),
                     3,
                 )])),
             ),
@@ -1153,15 +1442,24 @@ mod tests {
         assert!(html.contains("Visible metric"));
         assert!(!html.contains("Stale metric"));
         assert!(!html.contains("Future metric"));
-        assert!(html.contains("70.000 s</td><td>stalled diagnostic"));
+        assert_row(
+            &html,
+            TextKey::MemoryCompareReportLastAttemptElapsed,
+            &["70.000 s", "201.000 s"],
+        );
+        assert_row(
+            &html,
+            TextKey::MemoryCompareReportLatestError,
+            &["stalled diagnostic", "&mdash;"],
+        );
     }
 
     #[test]
-    fn objects_compare_values_without_charts_and_memory_uses_three_columns() {
+    fn objects_compare_values_without_charts_and_memory_cards_fit_device_columns() {
         let mut session = session(2);
         let mut object_key = key(MetricSection::Objects, "Views");
         object_key.unit = MetricUnit::Count;
-        let total_key = key(MetricSection::Summary, "Total");
+        let total_key = key(MetricSection::Detail, "Total");
         session.series[0].samples.push_back(sample(
             1,
             Some(BTreeMap::from([
@@ -1182,20 +1480,22 @@ mod tests {
             .next()
             .unwrap();
         assert!(objects.contains("Views"));
-        assert!(objects.contains(">12</td>"));
-        assert!(objects.contains(">0</td>"));
+        assert!(objects.contains(">12 count</td>"));
+        assert!(objects.contains(">0 count</td>"));
         assert!(!objects.contains("<svg"));
         assert_eq!(html.matches("<svg ").count(), 1);
-        assert!(html.contains("class=\"metric-grid\""));
-        assert!(html.contains("grid-template-columns:repeat(3,minmax(0,1fr))"));
-        assert!(html.contains("<td>6.25</td>"));
-        assert!(html.contains("<td>7.62</td>"));
+        assert!(html.contains("class=\"metric-grid\" style=\"--metric-min-width:482px\""));
+        assert!(html.contains(
+            "grid-template-columns:repeat(auto-fit,minmax(min(100%,var(--metric-min-width)),1fr))"
+        ));
+        assert!(html.contains("<td>6.25 MiB</td>"));
+        assert!(html.contains("<td>7.62 MiB</td>"));
     }
 
     #[test]
     fn exported_charts_include_three_readable_y_ticks_and_units() {
         let mut session = session(2);
-        let key = key(MetricSection::Summary, "Total");
+        let key = key(MetricSection::Detail, "Total");
         session.series[0]
             .samples
             .push_back(sample(1, Some(BTreeMap::from([(key, 8192)]))));
@@ -1223,7 +1523,7 @@ mod tests {
     #[test]
     fn single_device_delta_report_preserves_negative_values_and_missing_baselines() {
         let mut session = session(1);
-        let pss = pss_key(MetricSection::Summary, "Total");
+        let pss = pss_key(MetricSection::Detail, "Total");
         let rss = MetricKey {
             measure: "RSS".into(),
             ..pss.clone()
@@ -1235,7 +1535,7 @@ mod tests {
         session.analysis.mode = DisplayMode::Delta;
         let html = render_html(&session, Duration::from_secs(3), Language::English).unwrap();
         assert!(html.contains("text-anchor=\"end\">-3.00</text>"));
-        assert!(html.contains("<td>-3.00</td>"));
+        assert!(html.contains("<td>-3.00 MiB</td>"));
         assert_eq!(
             html.matches("<path class=\"series\"").count(),
             1,
@@ -1248,7 +1548,7 @@ mod tests {
     #[test]
     fn selected_statistics_do_not_replace_current_or_expand_to_the_full_history() {
         let mut session = session(1);
-        let key = pss_key(MetricSection::Summary, "Total");
+        let key = pss_key(MetricSection::Detail, "Total");
         for (second, value) in [(1, 1024), (2, 2048), (3, 4096), (4, 8192)] {
             session.series[0]
                 .samples
@@ -1261,20 +1561,33 @@ mod tests {
         let html = render_html(&session, Duration::from_secs(4), Language::English).unwrap();
         assert!(html.contains("Statistics range: 2.000–3.000 s"));
         assert!(html.contains("class=\"selected-range\""));
-        assert!(html.contains("<td>8.00</td><td>&mdash;</td><td>&mdash;</td><td>4.00</td><td>2.00</td><td>3.00</td><td>Observed 2 / 2 attempts</td>"));
+        assert_row(&html, TextKey::MemoryCompareCurrent, &["8.00 MiB"]);
+        assert_row(&html, TextKey::MemoryCompareBaseline, &["&mdash;"]);
+        assert_row(&html, TextKey::MemoryCompareDelta, &["&mdash;"]);
+        assert_row(&html, TextKey::MemoryComparePeak, &["4.00 MiB"]);
+        assert_row(&html, TextKey::MemoryCompareMinimum, &["2.00 MiB"]);
+        assert_row(&html, TextKey::MemoryCompareMean, &["3.00 MiB"]);
+        assert_row(&html, TextKey::MemoryCompareSampleCoverage, &["2 / 2"]);
         session.analysis.selection = Some(TimeRange {
             start: Duration::ZERO,
             end: Duration::ZERO,
         });
         let html = render_html(&session, Duration::from_secs(4), Language::English).unwrap();
-        assert!(html.contains("Observed 0 / 0 attempts"));
-        assert!(html.contains("<td>8.00</td><td>&mdash;</td><td>&mdash;</td><td>&mdash;</td><td>&mdash;</td><td>&mdash;</td>"));
+        assert_row(&html, TextKey::MemoryCompareSampleCoverage, &["0 / 0"]);
+        assert_row(&html, TextKey::MemoryCompareCurrent, &["8.00 MiB"]);
+        for label in [
+            TextKey::MemoryComparePeak,
+            TextKey::MemoryCompareMinimum,
+            TextKey::MemoryCompareMean,
+        ] {
+            assert_row(&html, label, &["&mdash;"]);
+        }
     }
 
     #[test]
     fn shared_cursor_difference_requires_time_and_semantic_compatibility() {
         let mut session = session(2);
-        let key = pss_key(MetricSection::Summary, "Total");
+        let key = pss_key(MetricSection::Detail, "Total");
         session.series[0].target.device_name = "Left".into();
         session.series[1].target.device_name = "Right".into();
         session.series[0]
@@ -1286,7 +1599,7 @@ mod tests {
         session.analysis.cursor = Some(Duration::from_secs(2));
         let html = render_html(&session, Duration::from_secs(3), Language::English).unwrap();
         assert!(html.contains("class=\"shared-cursor\""));
-        assert!(html.contains("Left − Right: 1.00"));
+        assert!(html.contains("Left − Right: +1.00 MiB"));
         assert!(html.contains("2.000 s–2.000 s"));
         session.series[1].samples.push_back(sample(3, None));
         session.analysis.cursor = Some(Duration::from_secs(3));
@@ -1339,27 +1652,17 @@ mod tests {
             .extend([summary_java, vendor, detail_dalvik]);
         session.series[0].samples.push_back(point);
         let html = render_html(&session, Duration::from_secs(3), Language::English).unwrap();
-        assert_eq!(html.matches("class=\"pss-accounting\"").count(), 2);
-        assert!(html.contains("<th>Vendor &lt;row&gt;</th><td>1.00</td><td>10.00%</td>"));
-        assert!(html.contains("<th>Java Heap</th><td>4.00</td><td>40.00%</td>"));
-        let details = html
-            .split("<section id=\"detail\" class=\"report-panel\">")
-            .nth(1)
-            .unwrap();
-        let accounting = details
-            .split("class=\"pss-accounting\"")
-            .nth(1)
-            .unwrap()
-            .split("</details>")
-            .next()
-            .unwrap();
-        assert!(accounting.contains("<th>Dalvik Heap</th><td>3.00</td><td>37.50%</td>"));
-        assert!(!accounting.contains(".Heap"));
-        assert!(!accounting.contains("Bitmap"));
-        assert!(
-            accounting.contains("<td>5.00</td>"),
-            "unclassified difference is not redistributed"
-        );
+        assert_eq!(html.matches("class=\"pss-accounting\"").count(), 1);
+        let summary = panel(&html, "summary");
+        assert!(summary.contains("<th scope=\"row\">Vendor &lt;row&gt;</th>"));
+        assert!(summary.contains("<td>1.00 MiB</td><td>10.00%</td>"));
+        assert!(summary.contains("<th scope=\"row\">Java Heap</th>"));
+        assert!(summary.contains("<td>4.00 MiB</td><td>40.00%</td>"));
+        assert!(summary.contains("<th scope=\"row\">Accounting difference</th>"));
+        assert!(summary.contains("<td>+5.00 MiB</td>"));
+        assert!(!summary.contains(".Heap"));
+        assert!(!summary.contains("Bitmap"));
+        assert!(!panel(&html, "detail").contains("class=\"pss-accounting\""));
     }
 
     #[test]
@@ -1373,17 +1676,14 @@ mod tests {
             )])),
         ));
         let html = render_html(&session, Duration::from_secs(2), Language::English).unwrap();
-        assert!(html.contains("class=\"table latest-observations\""));
-        assert!(html.contains(".latest-observations table{min-width:460px}"));
-        assert!(html.contains(".metric-analysis table{min-width:920px}"));
+        assert!(html.contains("class=\"table metric-analysis\"><table class=\"comparison-table\""));
         assert!(html.contains(
-            ".latest-observations th,.metric-analysis th{overflow-wrap:normal;word-break:normal}"
+            ".comparison-table{table-layout:fixed;min-width:calc(var(--columns)*144px)}"
         ));
+        assert!(html.contains(".comparison-table thead th{text-align:center"));
+        assert!(html.contains(".comparison-table tbody td{text-align:right"));
         assert!(html.contains(
-            "@media(max-width:1050px){.metric-grid{grid-template-columns:repeat(2,minmax(0,1fr))}}"
-        ));
-        assert!(html.contains(
-            "@media(max-width:700px){.metric-grid{grid-template-columns:minmax(0,1fr)}}"
+            "grid-template-columns:repeat(auto-fit,minmax(min(100%,var(--metric-min-width)),1fr))"
         ));
         assert!(html.contains(".table{overflow:auto}"));
     }
@@ -1410,12 +1710,293 @@ mod tests {
         }
         let elapsed = Duration::from_secs(120);
         let html = render_html(&session, elapsed, Language::English).unwrap();
-        assert_eq!(html.matches("<svg ").count(), 104);
-        assert_eq!(html.matches("<path class=\"series\"").count(), 104 * 4);
+        assert_eq!(html.matches("<svg ").count(), 78);
+        assert_eq!(html.matches("<path class=\"series\"").count(), 78 * 4);
         assert!(html.len() < MAX_EXPORT_BYTES / 2, "{} bytes", html.len());
         eprintln!("Full-history fixture: {} bytes", html.len());
         session.series[0].target.process_name = "&".repeat(MAX_EXPORT_BYTES / 3);
         let error = render_html(&session, elapsed, Language::English).unwrap_err();
         assert!(error.contains("exceeds the export size limit"));
+    }
+
+    fn comparison_fixture() -> Session {
+        let mut session = session(2);
+        session.stopped_at = Some(Duration::from_secs(12));
+        session.analysis.cursor = Some(Duration::from_secs(12));
+        session.analysis.selection = Some(TimeRange {
+            start: Duration::from_secs(2),
+            end: Duration::from_secs(10),
+        });
+        for (index, device) in session.series.iter_mut().enumerate() {
+            device.target.device_name = format!("T702W ({})", device.target.serial);
+            device.identity = Some(aps_memory::diagnosis::DiagnosisProcess {
+                serial: device.target.serial.clone(),
+                pid: device.target.pid,
+                process_name: device.target.process_name.clone(),
+                package_name: device.target.package_name.clone(),
+                boot_id: format!("fixture-boot-{index}"),
+                start_ticks: 987_654 + index as u64,
+            });
+            for second in 1..=12 {
+                if index == 1 && second == 6 {
+                    device.samples.push_back(sample(second, None));
+                    continue;
+                }
+                let mut metrics = BTreeMap::new();
+                let mut accounting = BTreeSet::new();
+                let value = 1024 * (20 + second + index as u64 * 4);
+                for section in [MetricSection::Summary, MetricSection::Detail] {
+                    let categories = if section == MetricSection::Summary {
+                        [
+                            "Java Heap",
+                            "Native Heap",
+                            if index == 0 {
+                                "Graphics"
+                            } else {
+                                "Vendor <extra>"
+                            },
+                        ]
+                    } else {
+                        ["Dalvik Heap", "Native Heap", "Unknown"]
+                    };
+                    for measure in ["PSS", "RSS", "Swap PSS", "Heap Alloc"] {
+                        metrics.insert(
+                            MetricKey {
+                                section,
+                                category: "Total".into(),
+                                measure: measure.into(),
+                                unit: MetricUnit::Kib,
+                            },
+                            if measure == "Swap PSS" { 0 } else { value },
+                        );
+                    }
+                    for category in categories {
+                        let key = pss_key(section, category);
+                        metrics.insert(key.clone(), value / 4);
+                        accounting.insert(key);
+                    }
+                }
+                for (section, category, measure, unit) in [
+                    (MetricSection::Objects, "Views", "Count", MetricUnit::Count),
+                    (
+                        MetricSection::Objects,
+                        "Parcel memory",
+                        "Size",
+                        MetricUnit::Kib,
+                    ),
+                    (MetricSection::Sql, "MEMORY_USED", "Size", MetricUnit::Kib),
+                    (
+                        MetricSection::Budget,
+                        "Estimate <untrusted>",
+                        "Size",
+                        MetricUnit::Kib,
+                    ),
+                ] {
+                    metrics.insert(
+                        MetricKey {
+                            section,
+                            category: category.into(),
+                            measure: measure.into(),
+                            unit,
+                        },
+                        second * 1024,
+                    );
+                }
+                let mut point = sample(second, Some(metrics));
+                point.started = point
+                    .elapsed
+                    .saturating_sub(Duration::from_millis(220 + index as u64 * 110));
+                point.accounting = accounting;
+                if second == 1 {
+                    device.baseline = Some(point.clone());
+                }
+                device.samples.push_back(point);
+            }
+            device.latest_raw = Some(format!(
+                "    Applications Memory Usage (in Kilobytes):\n    Uptime: 12345 Realtime: 23456\n\n    ** MEMINFO in pid {} [com.example&remote] **\n                   Pss  Private  Private  SwapPss      Rss     Heap     Heap     Heap\n                 Total    Dirty    Clean    Dirty    Total     Size    Alloc     Free\n                ------   ------   ------   ------   ------   ------   ------   ------\n    Native Heap   1234      567      123        0     4567     8901     6789     2112\n    TOTAL        32768    12345     6789        0    65536    54321    43210    11111\n    <escaped>&\n",
+                device.target.pid
+            ));
+        }
+        session
+    }
+
+    #[test]
+    fn devices_share_tables_with_short_colored_headers_and_preserved_evidence() {
+        let session = comparison_fixture();
+        let elapsed = Duration::from_secs(12);
+        let html = render_html(&session, elapsed, Language::English).unwrap();
+        let overall = html
+            .split("class=\"table overall-values\"")
+            .nth(1)
+            .unwrap()
+            .split("</table>")
+            .next()
+            .unwrap();
+        assert_eq!(overall.matches("class=\"device-name\"").count(), 2);
+        assert!(overall.contains("<th scope=\"col\">Name</th>"));
+        assert!(
+            overall
+                .contains("<th scope=\"row\">Total PSS</th><td>32.00 MiB</td><td>36.00 MiB</td>")
+        );
+        assert!(
+            overall.contains(
+                "<th scope=\"row\">Total Swap PSS</th><td>0.00 MiB</td><td>0.00 MiB</td>"
+            )
+        );
+        assert!(!html.contains("T702W (serial-"));
+        for index in 0..2 {
+            assert!(html.contains(&format!("color:{}", Color(index))));
+            assert!(panel(&html, "summary").contains(&format!("serial-{index}")));
+            assert!(panel(&html, "raw").contains(&format!("fixture-boot-{index}")));
+        }
+        let summary = panel(&html, "summary");
+        assert!(!summary.contains("<svg"));
+        let accounting = summary
+            .split("class=\"pss-accounting\"")
+            .nth(1)
+            .unwrap()
+            .split("</article>")
+            .next()
+            .unwrap();
+        assert_eq!(
+            accounting
+                .matches("scope=\"colgroup\" colspan=\"2\"")
+                .count(),
+            2
+        );
+        assert!(accounting.contains("<th scope=\"row\">Graphics</th><td>8.00 MiB</td><td>25.00%</td><td>&mdash;</td><td>&mdash;</td>"));
+        assert!(accounting.contains("<th scope=\"row\">Vendor &lt;extra&gt;</th><td>&mdash;</td><td>&mdash;</td><td>9.00 MiB</td><td>25.00%</td>"));
+        let details = panel(&html, "detail");
+        assert!(details.contains("<svg"));
+        for removed in [
+            "pss-accounting",
+            "id=\"devices\"",
+            "analysis-context",
+            "full-recording",
+        ] {
+            assert!(!details.contains(removed));
+        }
+        let notes = panel(&html, "notes");
+        assert_eq!(notes.matches("<li>").count(), 5);
+        assert!(notes.contains("class=\"notes-card\"><ol>"));
+        assert!(!notes.contains("<svg"));
+        assert!(html.contains("</main><footer class=\"report-status\">Stopped"));
+        assert!(html.contains("Content-Security-Policy"));
+        assert!(!html.contains("<script"));
+
+        if let Some(directory) = std::env::var_os("APS_TEST_REPORT_DIR") {
+            let directory = std::path::PathBuf::from(directory);
+            std::fs::create_dir_all(&directory).unwrap();
+            for (suffix, language) in [
+                ("en", Language::English),
+                ("zh", Language::SimplifiedChinese),
+            ] {
+                std::fs::write(
+                    directory.join(format!("report-{suffix}.html")),
+                    render_html(&session, elapsed, language).unwrap(),
+                )
+                .unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn pss_comparison_preserves_zero_missing_and_negative_accounting_difference() {
+        let mut session = session(3);
+        let total = pss_key(MetricSection::Summary, "Total");
+        let java = pss_key(MetricSection::Summary, "Java Heap");
+        for (index, total_value, category_value) in [(0, 0, 0), (1, 1024, 2048)] {
+            let mut point = sample(
+                1,
+                Some(BTreeMap::from([
+                    (total.clone(), total_value),
+                    (java.clone(), category_value),
+                ])),
+            );
+            point.accounting.insert(java.clone());
+            session.series[index].samples.push_back(point);
+        }
+        let html = render_html(&session, Duration::from_secs(2), Language::English).unwrap();
+        let accounting = panel(&html, "summary")
+            .split("class=\"pss-accounting\"")
+            .nth(1)
+            .unwrap()
+            .split("</article>")
+            .next()
+            .unwrap();
+        assert_row(
+            accounting,
+            TextKey::MemoryCompareTotalPss,
+            &[
+                "0.00 MiB", "&mdash;", "1.00 MiB", "100.00%", "&mdash;", "&mdash;",
+            ],
+        );
+        assert!(accounting.contains("<th scope=\"row\">Java Heap</th><td>0.00 MiB</td><td>&mdash;</td><td>2.00 MiB</td><td>200.00%</td><td>&mdash;</td><td>&mdash;</td>"));
+        assert_row(
+            accounting,
+            TextKey::MemoryCompareAccountingDifference,
+            &[
+                "+0.00 MiB",
+                "&mdash;",
+                "-1.00 MiB",
+                "-100.00%",
+                "&mdash;",
+                "&mdash;",
+            ],
+        );
+    }
+
+    #[test]
+    fn top_growth_rows_show_other_devices_actual_deltas_even_outside_their_top_five() {
+        let mut session = session(2);
+        for (index, device) in session.series.iter_mut().enumerate() {
+            let categories = if index == 0 {
+                vec![("Zero", 2), ("Negative", 2), ("Sixth", 2), ("Missing", 2)]
+            } else {
+                vec![
+                    ("Zero", 1),
+                    ("Negative", 0),
+                    ("Sixth", 2),
+                    ("A", 10),
+                    ("B", 11),
+                    ("C", 12),
+                    ("D", 13),
+                    ("E", 14),
+                ]
+            };
+            let mut baseline = sample(1, Some(BTreeMap::new()));
+            let mut current = sample(2, Some(BTreeMap::new()));
+            for (category, value) in categories {
+                let key = pss_key(MetricSection::Summary, category);
+                baseline.metrics.as_mut().unwrap().insert(key.clone(), 1024);
+                current
+                    .metrics
+                    .as_mut()
+                    .unwrap()
+                    .insert(key.clone(), value * 1024);
+                baseline.accounting.insert(key.clone());
+                current.accounting.insert(key);
+            }
+            device.baseline = Some(baseline);
+            device.samples.push_back(current);
+        }
+        let html = render_html(&session, Duration::from_secs(2), Language::English).unwrap();
+        let growth = panel(&html, "summary")
+            .split("class=\"top-growth\"")
+            .nth(1)
+            .unwrap()
+            .split("</article>")
+            .next()
+            .unwrap();
+        for (category, other) in [
+            ("Zero", "+0.00 MiB"),
+            ("Negative", "-1.00 MiB"),
+            ("Sixth", "+1.00 MiB"),
+            ("Missing", "&mdash;"),
+        ] {
+            assert!(growth.contains(&format!(
+                "<tr><th scope=\"row\">{category}</th><td>+1.00 MiB</td><td>{other}</td></tr>"
+            )));
+        }
     }
 }

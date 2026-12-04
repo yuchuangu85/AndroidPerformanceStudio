@@ -83,6 +83,8 @@
   "memory_compare_name": "Name",
   "memory_compare_baseline": "Baseline",
   "memory_compare_current": "Current",
+  "memory_compare_latest_valid": "Latest valid observation",
+  "memory_compare_latest_valid_interval": "Latest valid interval",
   "memory_compare_delta": "Δ from baseline",
   "memory_compare_peak": "Observed peak",
   "memory_compare_minimum": "Range minimum",
