@@ -211,6 +211,30 @@ pub(super) fn allocation_bytes(value: i64) -> String {
     }
 }
 
+fn allocation_row_height(kind: AdvancedMemoryKind) -> f32 {
+    if kind == AdvancedMemoryKind::Native {
+        32.
+    } else {
+        28.
+    }
+}
+
+fn native_allocation_empty(message: &'static str, colors: &studio::StudioColors) -> Div {
+    div()
+        .size_full()
+        .min_h(px(120.))
+        .flex()
+        .items_center()
+        .justify_center()
+        .p(px(24.))
+        .child(
+            studio::supporting(message, colors)
+                .max_w(px(360.))
+                .text_center()
+                .line_height(px(18.)),
+        )
+}
+
 fn allocation_cell(value: impl Into<SharedString>, width: f32) -> Div {
     div()
         .w(px(width))
@@ -239,6 +263,7 @@ fn allocation_evidence(
     text: String,
     language: Language,
     colors: &studio::StudioColors,
+    native: bool,
 ) -> impl IntoElement {
     let colors = *colors;
     let id = id.into();
@@ -248,7 +273,10 @@ fn allocation_evidence(
         true,
         false,
         &colors,
-    );
+    )
+    .when(native, |button| {
+        super::presentation::action(button, true, false, &colors)
+    });
     let popover_id: ElementId = (id, "popover").into();
     Popover::new(popover_id)
         .trigger(trigger)
@@ -391,6 +419,7 @@ impl ImportWorkspace {
             return div();
         };
         let lang = self.language;
+        let native = kind == AdvancedMemoryKind::Native;
         let key = (data.page.source_digest, kind);
         if self
             .memory_advanced
@@ -399,7 +428,9 @@ impl ImportWorkspace {
             .as_ref()
             .is_none_or(|filter| filter.key != key)
         {
-            let upid = cx.new(|cx| InputState::new(window, cx).placeholder("UPID"));
+            let upid = cx.new(|cx| {
+                InputState::new(window, cx).placeholder(lang.text(TextKey::MemoryAllocationUpid))
+            });
             let start = cx.new(|cx| {
                 InputState::new(window, cx).placeholder(format!("{} ns", bounds.start_ns))
             });
@@ -424,6 +455,16 @@ impl ImportWorkspace {
             .flex_wrap()
             .items_center()
             .gap_2()
+            .when(native, |this| {
+                this.flex_col()
+                    .items_start()
+                    .w_full()
+                    .p(px(8.))
+                    .bg(colors.panel)
+                    .border_1()
+                    .border_color(colors.border)
+                    .rounded(px(6.))
+            })
             .child(studio::supporting(
                 format!(
                     "{} [{}, {}) ns · UPID {}",
@@ -449,29 +490,45 @@ impl ImportWorkspace {
                     .flex_wrap()
                     .gap_2()
                     .items_center()
+                    .when(native, |this| this.items_end())
                     .child(
                         div()
                             .w(px(85.))
+                            .when(native, |this| this.flex().flex_col().gap(px(4.)))
                             .child(studio::supporting("UPID", colors))
-                            .child(Input::new(&upid).disabled(self.busy)),
+                            .child(
+                                Input::new(&upid)
+                                    .disabled(self.busy)
+                                    .when(native, |this| this.h(px(28.))),
+                            ),
                     )
                     .child(
                         div()
                             .w(px(165.))
+                            .when(native, |this| this.flex().flex_col().gap(px(4.)))
                             .child(studio::supporting(
                                 lang.text(TextKey::MemoryAllocationWindowStart),
                                 colors,
                             ))
-                            .child(Input::new(&start).disabled(self.busy)),
+                            .child(
+                                Input::new(&start)
+                                    .disabled(self.busy)
+                                    .when(native, |this| this.h(px(28.))),
+                            ),
                     )
                     .child(
                         div()
                             .w(px(165.))
+                            .when(native, |this| this.flex().flex_col().gap(px(4.)))
                             .child(studio::supporting(
                                 lang.text(TextKey::MemoryAllocationWindowEnd),
                                 colors,
                             ))
-                            .child(Input::new(&end).disabled(self.busy)),
+                            .child(
+                                Input::new(&end)
+                                    .disabled(self.busy)
+                                    .when(native, |this| this.h(px(28.))),
+                            ),
                     )
                     .child(
                         toolbar_button(
@@ -481,6 +538,9 @@ impl ImportWorkspace {
                             false,
                             colors,
                         )
+                        .when(native, |button| {
+                            super::presentation::action(button, !self.busy, false, colors)
+                        })
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if this
                                 .memory_advanced
@@ -673,8 +733,14 @@ impl ImportWorkspace {
                 capture.sdk
             ));
         }
-        allocation_evidence("allocation-trace-evidence", text, self.language, colors)
-            .into_any_element()
+        allocation_evidence(
+            "allocation-trace-evidence",
+            text,
+            self.language,
+            colors,
+            data.page.kind == HeapProfileKind::Native,
+        )
+        .into_any_element()
     }
 
     pub(super) fn render_allocation_workspace(
@@ -685,14 +751,20 @@ impl ImportWorkspace {
         cx: &mut Context<Self>,
     ) -> AnyElement {
         let language = self.language;
+        let native = kind == AdvancedMemoryKind::Native;
         let selected = self.memory_advanced.stack.allocation_selection(data, kind);
         let mut header = div()
-            .h(px(28.))
+            .h(px(if native { 32. } else { 28. }))
             .flex_shrink_0()
             .flex()
             .items_center()
             .bg(colors.section_background)
-            .text_size(px(TABLE_FONT))
+            .text_size(px(if native {
+                studio::FONT_SUPPORTING
+            } else {
+                TABLE_FONT
+            }))
+            .when(native, |this| this.font_weight(FontWeight::SEMIBOLD))
             .text_color(colors.secondary_text)
             .child(
                 div()
@@ -722,10 +794,14 @@ impl ImportWorkspace {
             .flex()
             .flex_col();
         if data.page.rows.is_empty() {
-            rows = rows.child(div().p(px(12.)).child(studio::supporting(
-                language.text(TextKey::MemoryLiveNoSamples),
-                colors,
-            )));
+            rows = rows.child(if native {
+                native_allocation_empty(language.text(TextKey::MemoryLiveNoSamples), colors)
+            } else {
+                div().p(px(12.)).child(studio::supporting(
+                    language.text(TextKey::MemoryLiveNoSamples),
+                    colors,
+                ))
+            });
         }
         for (index, row) in data.page.rows.iter().enumerate() {
             rows = rows.child(self.allocation_hotspot_row(kind, data, index, row, colors, cx));
@@ -750,9 +826,15 @@ impl ImportWorkspace {
             .flex()
             .flex_col()
             .bg(colors.panel)
+            .when(native, |this| {
+                this.border_1()
+                    .border_color(colors.border)
+                    .rounded(px(6.))
+                    .overflow_hidden()
+            })
             .child(
                 div()
-                    .h(px(28.))
+                    .h(px(if native { 32. } else { 28. }))
                     .flex_shrink_0()
                     .px(px(8.))
                     .flex()
@@ -779,9 +861,15 @@ impl ImportWorkspace {
             .bg(colors.panel)
             .flex()
             .flex_col()
+            .when(native, |this| {
+                this.border_1()
+                    .border_color(colors.border)
+                    .rounded(px(6.))
+                    .overflow_hidden()
+            })
             .child(
                 div()
-                    .h(px(28.))
+                    .h(px(if native { 32. } else { 28. }))
                     .flex_shrink_0()
                     .px(px(8.))
                     .flex()
@@ -794,6 +882,8 @@ impl ImportWorkspace {
             .child(studio::divider(colors));
         let detail = if let Some(index) = selected {
             self.heap_stack_detail(kind, data, index, &data.page.rows[index], colors, cx)
+        } else if native {
+            native_allocation_empty(language.text(TextKey::MemoryAllocationSelect), colors)
         } else {
             div().p(px(12.)).child(studio::supporting(
                 language.text(TextKey::MemoryAllocationSelect),
@@ -806,6 +896,7 @@ impl ImportWorkspace {
                 .flex_1()
                 .min_h_0()
                 .overflow_y_scrollbar()
+                .when(native && selected.is_none(), |this| this.flex().flex_col())
                 .child(detail),
         );
         container_query(move |size, _, _| {
@@ -880,7 +971,7 @@ impl ImportWorkspace {
             Button::new(("allocation-hotspot", index))
                 .ghost()
                 .w_full()
-                .h(px(28.))
+                .h(px(allocation_row_height(kind)))
                 .p_0()
                 .rounded(px(0.))
                 .bg(if selected {
@@ -959,6 +1050,14 @@ impl ImportWorkspace {
                 false,
                 colors,
             )
+            .when(kind == AdvancedMemoryKind::Native, |button| {
+                super::presentation::action(
+                    button,
+                    !self.busy && !self.memory_diagnosis.impact.is_busy(),
+                    false,
+                    colors,
+                )
+            })
             .on_click(cx.listener(move |this, _, _, cx| this.open_heap_impact(kind, upid, cx))),
         );
         let stack = match &stack_ui.result {
@@ -994,6 +1093,9 @@ impl ImportWorkspace {
                     false,
                     colors,
                 )
+                .when(kind == AdvancedMemoryKind::Native, |button| {
+                    super::presentation::action(button, true, false, colors)
+                })
                 .on_click(cx.listener(|this, _, _, cx| {
                     this.memory_advanced.stack.root_first = !this.memory_advanced.stack.root_first;
                     cx.notify();
@@ -1010,6 +1112,9 @@ impl ImportWorkspace {
                         false,
                         colors,
                     )
+                    .when(kind == AdvancedMemoryKind::Native, |button| {
+                        super::presentation::action(button, !stack_ui.symbol_loading, false, colors)
+                    })
                     .on_click(
                         cx.listener(move |this, _, _, cx| this.choose_native_symbols(key, abi, cx)),
                     ),
@@ -1125,6 +1230,7 @@ impl ImportWorkspace {
                             evidence,
                             lang,
                             colors,
+                            kind == AdvancedMemoryKind::Native,
                         )),
                 );
             if let Some(request) = stack_ui.art_source_request(data, key, i) {
@@ -1174,6 +1280,9 @@ impl ImportWorkspace {
                             false,
                             colors,
                         )
+                        .when(kind == AdvancedMemoryKind::Native, |button| {
+                            super::presentation::action(button, !self.busy, false, colors)
+                        })
                         .on_click(cx.listener(move |this, _, _, cx| {
                             if this.native_source_request_is_current(&request) {
                                 cx.emit(request.clone());
@@ -1270,6 +1379,41 @@ mod tests {
         assert!(row.contains("show_heap_stack(key, cx)"));
         assert!(row.contains("row.allocated_bytes"));
         assert!(row.contains("row.sample_rows"));
+    }
+
+    #[::core::prelude::v1::test]
+    fn native_allocation_presentation_keeps_art_density_and_scope_guards() {
+        assert_eq!(allocation_row_height(AdvancedMemoryKind::Native), 32.);
+        assert_eq!(allocation_row_height(AdvancedMemoryKind::Art), 28.);
+        let source = include_str!("callstack.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap();
+        let filters = source
+            .split_once("fn heap_window_controls(")
+            .unwrap()
+            .1
+            .split_once("fn show_heap_stack(")
+            .unwrap()
+            .0;
+        assert!(filters.contains(".when(native, |this|"));
+        assert!(filters.contains(".flex_col()"));
+        assert!(
+            filters.contains("bounds.start_ns <= start && start < end && end <= bounds.end_ns")
+        );
+        assert!(filters.contains("d.page.source_digest != key.0"));
+        assert!(filters.contains("this.query_advanced_memory("));
+        let workspace = source
+            .split_once("fn render_allocation_workspace(")
+            .unwrap()
+            .1
+            .split_once("fn allocation_hotspot_row(")
+            .unwrap()
+            .0;
+        assert!(workspace.contains("native_allocation_empty("));
+        assert!(workspace.contains(".overflow_x_scrollbar()"));
+        assert!(workspace.contains(".overflow_y_scrollbar()"));
+        assert!(workspace.contains("h_resizable("));
     }
 
     #[::core::prelude::v1::test]

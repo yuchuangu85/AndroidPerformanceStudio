@@ -175,7 +175,19 @@ impl ImportWorkspace {
             }
         }
         let current = ui.view;
-        let mut row = div().flex().flex_wrap().items_center().gap_1();
+        let native = kind == AdvancedMemoryKind::Native;
+        let mut row = div()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap_1()
+            .when(native, |row| {
+                row.flex_shrink_0()
+                    .gap(px(6.))
+                    .pb(px(4.))
+                    .border_b_1()
+                    .border_color(colors.border)
+            });
         for (view, label) in [
             (View::Hotspots, TextKey::MemoryAllocationHotspots),
             (View::Tree, TextKey::MemoryAnalysisTree),
@@ -184,13 +196,22 @@ impl ImportWorkspace {
             (View::Impact, TextKey::MemoryAnalysisImpact),
         ] {
             row = row.child(
-                toolbar_button(
-                    ("allocation-analysis-view", view as usize),
-                    lang.text(label),
-                    true,
-                    current == view,
-                    colors,
-                )
+                (if native {
+                    studio::tab_button(
+                        ("allocation-analysis-view", view as usize),
+                        lang.text(label),
+                        current == view,
+                        colors,
+                    )
+                } else {
+                    toolbar_button(
+                        ("allocation-analysis-view", view as usize),
+                        lang.text(label),
+                        true,
+                        current == view,
+                        colors,
+                    )
+                })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.memory_advanced.analysis_ui.view = view;
                     if view == View::Impact {
@@ -209,6 +230,14 @@ impl ImportWorkspace {
                     false,
                     colors,
                 )
+                .when(native, |button| {
+                    super::presentation::action(
+                        button,
+                        !self.memory_advanced.analysis_ui.loading,
+                        false,
+                        colors,
+                    )
+                })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.load_allocation_timeline(kind, true, cx);
                     cx.notify();
@@ -224,6 +253,9 @@ impl ImportWorkspace {
                     false,
                     colors,
                 )
+                .when(native, |button| {
+                    super::presentation::action(button, !self.busy, false, colors)
+                })
                 .on_click(cx.listener(move |this, _, _, cx| {
                     this.query_advanced_memory(kind, 0, None, None, cx)
                 })),
@@ -244,18 +276,20 @@ impl ImportWorkspace {
         let mut body = div().flex_1().min_h_0().min_w_0().flex().flex_col().gap_1();
         if let Ok(report) = &data.analysis {
             let m = &report.metrics;
-            body = body.child(studio::supporting(
-                lang.format(
-                    TextKey::MemoryAnalysisSummary,
-                    &[
-                        ("bytes", &bytes(m.allocated_bytes)),
-                        ("count", &m.allocated_count),
-                        ("records", &m.sample_records),
-                        ("sites", &m.callsites),
-                    ],
-                ),
-                colors,
-            ));
+            if kind != AdvancedMemoryKind::Native {
+                body = body.child(studio::supporting(
+                    lang.format(
+                        TextKey::MemoryAnalysisSummary,
+                        &[
+                            ("bytes", &bytes(m.allocated_bytes)),
+                            ("count", &m.allocated_count),
+                            ("records", &m.sample_records),
+                            ("sites", &m.callsites),
+                        ],
+                    ),
+                    colors,
+                ));
+            }
             if report.detected_loss {
                 body = body.child(studio::supporting(
                     lang.text(TextKey::MemoryAnalysisLoss),
@@ -325,6 +359,9 @@ impl ImportWorkspace {
                         false,
                         colors,
                     )
+                    .when(kind == AdvancedMemoryKind::Native, |button| {
+                        super::presentation::action(button, !self.busy, false, colors)
+                    })
                     .on_click(cx.listener(move |this, _, _, cx| {
                         if let Some(bounds) = bounds {
                             let end = ts.checked_add(1);
@@ -436,7 +473,7 @@ impl ImportWorkspace {
             }
         } else {
             return body
-                .child(self.allocation_flame(report, colors, cx))
+                .child(self.allocation_flame(kind, report, colors, cx))
                 .into_any_element();
         }
         body.child(rows).into_any_element()
@@ -444,6 +481,7 @@ impl ImportWorkspace {
 
     fn allocation_flame(
         &self,
+        kind: AdvancedMemoryKind,
         report: &AllocationAnalysis,
         colors: &studio::StudioColors,
         cx: &mut Context<Self>,
@@ -461,6 +499,15 @@ impl ImportWorkspace {
                 false,
                 colors,
             )
+            .when(kind == AdvancedMemoryKind::Native, |button| {
+                super::presentation::action(
+                    button,
+                    self.memory_advanced.analysis_ui.zoom.is_some(),
+                    false,
+                    colors,
+                )
+                .w(px(120.))
+            })
             .on_click(cx.listener(|this, _, _, cx| {
                 this.memory_advanced.analysis_ui.zoom = None;
                 cx.notify();

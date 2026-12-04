@@ -5,6 +5,7 @@ use super::{capture::transport, state::MemoryViewMode, widgets::toolbar_button};
 mod analysis_view;
 mod callstack;
 mod impact;
+mod presentation;
 use crate::import_timing::ImportTiming;
 use aps_contracts::SourceDigest;
 use aps_memory::bitmap::{
@@ -799,19 +800,57 @@ impl ImportWorkspace {
         if let Some(data) = &data {
             actions = actions.child(self.allocation_trace_details(data, colors));
         }
-        let mut page = studio::page_fill(colors)
-            .id("memory-advanced-heap")
-            .child(actions)
-            .child(studio::supporting(
-                language.text(if kind == AdvancedMemoryKind::Art {
-                    TextKey::MemoryLiveArtBoundary
-                } else {
-                    TextKey::MemoryLiveNativeBoundary
-                }),
-                colors,
-            ));
+        if kind == AdvancedMemoryKind::Native {
+            actions = actions
+                .items_center()
+                .gap(px(8.))
+                .p(px(8.))
+                .bg(colors.panel)
+                .border_1()
+                .border_color(colors.border)
+                .rounded(px(6.));
+        }
+        let boundary = studio::supporting(
+            language.text(if kind == AdvancedMemoryKind::Art {
+                TextKey::MemoryLiveArtBoundary
+            } else {
+                TextKey::MemoryLiveNativeBoundary
+            }),
+            colors,
+        );
+        let mut page = studio::page_fill(colors).id("memory-advanced-heap");
+        if kind == AdvancedMemoryKind::Native {
+            let mut context = div()
+                .id("native-allocation-context")
+                .flex_shrink_0()
+                .h_auto()
+                .max_h(px(presentation::context_max_height(f32::from(
+                    window.viewport_size().height,
+                ))))
+                .overflow_y_scrollbar()
+                .flex()
+                .flex_col()
+                .gap(px(8.))
+                .child(actions.flex_shrink_0())
+                .child(boundary.px(px(8.)).py(px(4.)).flex_shrink_0());
+            if let Some(data) = &data {
+                context = context.child(
+                    self.heap_window_controls(kind, data, window, colors, cx)
+                        .flex_shrink_0(),
+                );
+                if let Ok(report) = &data.analysis {
+                    context =
+                        context.child(presentation::summary(&report.metrics, language, colors));
+                }
+            }
+            page = page.gap(px(8.)).p(px(8.)).child(context);
+        } else {
+            page = page.child(actions).child(boundary);
+            if let Some(data) = &data {
+                page = page.child(self.heap_window_controls(kind, data, window, colors, cx));
+            }
+        }
         if let Some(data) = data {
-            page = page.child(self.heap_window_controls(kind, &data, window, colors, cx));
             page = page.child(self.allocation_analysis_controls(kind, &data, colors, cx));
             let table = self.render_allocation_analysis(kind, &data, colors, cx);
             let offset = data.page.offset;
@@ -831,6 +870,14 @@ impl ImportWorkspace {
                                 false,
                                 colors,
                             )
+                            .when(kind == AdvancedMemoryKind::Native, |button| {
+                                presentation::action(
+                                    button,
+                                    !self.busy && offset > 0,
+                                    false,
+                                    colors,
+                                )
+                            })
                             .on_click(cx.listener(
                                 move |this, _, _, cx| {
                                     this.page_advanced_memory(kind, offset.saturating_sub(100), cx)
@@ -845,6 +892,14 @@ impl ImportWorkspace {
                                 false,
                                 colors,
                             )
+                            .when(kind == AdvancedMemoryKind::Native, |button| {
+                                presentation::action(
+                                    button,
+                                    !self.busy && data.page.has_more,
+                                    false,
+                                    colors,
+                                )
+                            })
                             .on_click(cx.listener(
                                 move |this, _, _, cx| {
                                     this.page_advanced_memory(kind, offset + 100, cx)
@@ -870,6 +925,8 @@ impl ImportWorkspace {
                         )),
                 );
             }
+        } else if kind == AdvancedMemoryKind::Native {
+            page = page.child(presentation::empty(language, colors, self.busy));
         } else {
             page = page.child(studio::supporting(
                 language.text(TextKey::MemoryLiveNoSamples),
@@ -911,9 +968,15 @@ impl ImportWorkspace {
     /// Opens the published Native heap trace in the official Perfetto UI. The
     /// button only exists once a capture or import produced a dataset.
     fn perfetto_action(&self, colors: &studio::StudioColors, cx: &mut Context<Self>) -> Button {
-        toolbar_button(
+        let button = toolbar_button(
             "advanced-native-perfetto",
             self.language.text(TextKey::MemoryLiveOpenInPerfetto),
+            self.memory_advanced.native.is_some() && !self.busy,
+            false,
+            colors,
+        );
+        presentation::action(
+            button,
             self.memory_advanced.native.is_some() && !self.busy,
             false,
             colors,
@@ -942,31 +1005,59 @@ impl ImportWorkspace {
         colors: &studio::StudioColors,
         cx: &mut Context<Self>,
     ) -> Div {
+        let native = kind == AdvancedMemoryKind::Native;
+        let import = toolbar_button(
+            "advanced-memory-import",
+            self.language.text(TextKey::MemoryLiveImport),
+            !self.busy && !self.export_busy,
+            false,
+            colors,
+        );
+        let export = toolbar_button(
+            "advanced-memory-export",
+            self.language.text(TextKey::MemoryLiveExport),
+            self.advanced_memory_export_enabled(kind),
+            false,
+            colors,
+        );
         let row = div()
             .flex()
             .flex_wrap()
             .gap_1()
             .child(
-                toolbar_button(
-                    "advanced-memory-import",
-                    self.language.text(TextKey::MemoryLiveImport),
-                    !self.busy && !self.export_busy,
-                    false,
-                    colors,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| this.import_advanced_memory(kind, cx))),
+                import
+                    .when(native, |button| {
+                        presentation::action(button, !self.busy && !self.export_busy, false, colors)
+                    })
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.import_advanced_memory(kind, cx)),
+                    ),
             )
             .child(
-                toolbar_button(
-                    "advanced-memory-export",
-                    self.language.text(TextKey::MemoryLiveExport),
-                    self.advanced_memory_export_enabled(kind),
-                    false,
-                    colors,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| this.export_advanced_memory(kind, cx))),
+                export
+                    .when(native, |button| {
+                        presentation::action(
+                            button,
+                            self.advanced_memory_export_enabled(kind),
+                            false,
+                            colors,
+                        )
+                    })
+                    .on_click(
+                        cx.listener(move |this, _, _, cx| this.export_advanced_memory(kind, cx)),
+                    ),
             );
-        let row = row.child(self.capture_action(kind, colors, cx));
+        let row = row.child(
+            self.capture_action(kind, colors, cx)
+                .when(native, |button| {
+                    presentation::action(
+                        button,
+                        self.busy || self.advanced_memory_ready_for(kind),
+                        !self.busy,
+                        colors,
+                    )
+                }),
+        );
         if kind == AdvancedMemoryKind::Native {
             return row.child(self.perfetto_action(colors, cx));
         }

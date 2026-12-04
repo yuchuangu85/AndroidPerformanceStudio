@@ -1,4 +1,9 @@
 {
+  "memory_allocation_upid": "UPID",
+  "memory_allocation_callsites": "Allocation sites",
+  "memory_allocation_scope_summary": "Filtered scope · sampled accounting",
+  "memory_allocation_empty_title": "No Native allocation data yet",
+  "memory_allocation_loading": "Loading allocation evidence…",
   "memory_allocation_hotspots": "Allocation hotspots",
   "memory_allocation_stack": "Call stack",
   "memory_allocation_function": "Function / method",

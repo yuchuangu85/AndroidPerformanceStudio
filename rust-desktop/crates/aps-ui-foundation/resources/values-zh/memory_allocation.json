@@ -1,4 +1,9 @@
 {
+  "memory_allocation_upid": "UPID",
+  "memory_allocation_callsites": "分配调用点",
+  "memory_allocation_scope_summary": "当前筛选范围 · 采样记账",
+  "memory_allocation_empty_title": "尚无 Native 分配数据",
+  "memory_allocation_loading": "正在读取分配证据…",
   "memory_allocation_hotspots": "分配热点",
   "memory_allocation_stack": "调用栈",
   "memory_allocation_function": "函数 / 方法",

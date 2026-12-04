@@ -1,8 +1,17 @@
 # Design
 
+## Native Allocation Sampling Presentation (2026-12-04)
+
+- Scope: Native allocation samples only. Keep Home, global chrome/palette, ART and Bitmap presentation unchanged; preserve existing timeline work and source-verification guards.
+- Plan: group import/export/capture/Perfetto/evidence in one quiet neutral command band; separate the sampling boundary from actions; place the applied observation scope above its compact wrapping filter form; show full-filter allocation accounting as a neutral metric strip, then low-emphasis analysis tabs and the flex-fill analysis workspace.
+- Idle actions use neutral text/borders. Accent identifies the primary capture action, selected views and keyboard focus, not every button. Keep the shared 16/13/11 typography and neutral base surfaces; no decorative hero, shadows, gradients or new dependencies.
+- Hotspots and call stacks retain independently scrolling, resizable panes, fixed table headers and right-aligned numeric columns. Empty/loading guidance fills an actual analysis surface without inventing metrics. Preserve explicit errors, detected loss, raw-nanosecond half-open filters, signed net accounting, pagination, verified symbols/source navigation and capture/cancel ownership.
+- At short window heights the top context scrolls within a bounded viewport (42% of window height, clamped to 160–320px), keeping actual hotspot rows reachable instead of squeezing them below the table header. Wide windows remain content-height driven.
+- Verification: lock existing allocation/stack behavior with focused regressions before styling, then test Native-only presentation boundaries and full-filter metrics. Compare native-window empty/loaded screenshots in wide/narrow light/dark English/Chinese configurations. Synthetic traces validate UI only, not device capture accuracy or production performance.
+
 ## Source of truth
 - Status: Active
-- Last refreshed: 2026-12-03
+- Last refreshed: 2026-12-04
 - Scope: 共享桌面交互、主题和各功能设计增量。下文前半部分详细描述 Layout Inspector 层级隐藏；它不代表产品仅包含布局检查器。
 - Primary product surfaces:
   - Compose Desktop 主入口与打包：`desktop-viewer/desktop-app`
