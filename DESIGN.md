@@ -1462,8 +1462,10 @@ client (GPUI's default is a null client), so any provider request failed with
 - In Capture & devices only, arrange device-status cards in equal-width
   pairs: two devices each use half the available row width. A single device
   uses the full row; further devices continue in paired rows. Keep device
-  identity, latest attempt, errors and raw preview in their own card. Put Show
-  dump, Copy full dump and Freeze and start linked diagnosis, in that order,
+  identity, latest attempt, errors and raw preview in their own card. Always
+  show each device's bounded raw preview without a show/hide toggle; previews
+  are independent and keep their scroll area and truncation notice. Put Copy
+  full dump and Freeze and start linked diagnosis, in that order,
   in the corresponding card footer, not beside the title or outside the card.
   Stretch paired cards to the same height and keep their footers bottom-aligned.
 - In the Memory workspace, **Live Compare** is a separate mode from HPROF and

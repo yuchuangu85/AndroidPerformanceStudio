@@ -109,7 +109,6 @@ enum ReportTab {
 struct ReportControls {
     chose_section: bool,
     tab: ReportTab,
-    raw_target: Option<usize>,
 }
 
 impl ImportWorkspace {
@@ -290,7 +289,6 @@ impl ImportWorkspace {
                             index,
                             series,
                             can_diagnose,
-                            &controls,
                             language,
                             colors,
                             cx,
@@ -696,12 +694,10 @@ fn series_card(
     index: usize,
     series: &Series,
     can_diagnose: bool,
-    controls: &Entity<ReportControls>,
     language: Language,
     colors: &StudioColors,
     cx: &mut Context<ImportWorkspace>,
 ) -> Div {
-    let expanded = controls.read(cx).raw_target == Some(index);
     let raw = series
         .latest_raw
         .as_deref()
@@ -712,34 +708,10 @@ fn series_card(
             process_label(&series.target.process_name, series.target.pid, language),
             colors,
         ));
-    let controls = controls.clone();
     let actions = div()
         .flex()
         .flex_wrap()
         .gap(px(metrics::PANEL_GAP))
-        .child(
-            studio::compact_text_button(
-                ("memory-compare-show-dump", index),
-                language.text(if expanded {
-                    TextKey::MemoryCompareHideDump
-                } else {
-                    TextKey::MemoryCompareShowDump
-                }),
-                raw.is_some() || expanded,
-                false,
-                colors,
-            )
-            .on_click(move |_, _, cx| {
-                controls.update(cx, |controls, cx| {
-                    controls.raw_target = if controls.raw_target == Some(index) {
-                        None
-                    } else {
-                        Some(index)
-                    };
-                    cx.notify();
-                })
-            }),
-        )
         .child(
             studio::compact_text_button(
                 ("memory-compare-copy-dump", index),
@@ -799,41 +771,39 @@ fn series_card(
                 colors,
             ))
         });
-    card.when(expanded, |card| {
-        card.child(studio::supporting(
-            language.text(TextKey::MemoryCompareRawPreview),
-            colors,
-        ))
-        .child(match raw {
-            Some(raw) => {
-                let mut end = raw.len().min(RAW_PREVIEW_BYTES);
-                while !raw.is_char_boundary(end) {
-                    end -= 1;
-                }
-                div()
-                    .flex()
-                    .flex_col()
-                    .gap(px(metrics::CARD_GAP))
-                    .child(
-                        div()
-                            .id(("memory-compare-raw", index))
-                            .max_h(px(200.))
-                            .overflow_y_scroll()
-                            .p(px(metrics::COMPACT_PADDING))
-                            .bg(colors.field)
-                            .font_family("monospace")
-                            .text_size(px(studio::FONT_SUPPORTING))
-                            .child(raw[..end].to_owned()),
-                    )
-                    .when(end < raw.len(), |preview| {
-                        preview.child(studio::supporting(
-                            language.text(TextKey::MemoryCompareRawLimited),
-                            colors,
-                        ))
-                    })
+    card.child(studio::supporting(
+        language.text(TextKey::MemoryCompareRawPreview),
+        colors,
+    ))
+    .child(match raw {
+        Some(raw) => {
+            let mut end = raw.len().min(RAW_PREVIEW_BYTES);
+            while !raw.is_char_boundary(end) {
+                end -= 1;
             }
-            None => studio::supporting(language.text(TextKey::MemoryCompareUnavailable), colors),
-        })
+            div()
+                .flex()
+                .flex_col()
+                .gap(px(metrics::CARD_GAP))
+                .child(
+                    div()
+                        .id(("memory-compare-raw", index))
+                        .max_h(px(200.))
+                        .overflow_y_scroll()
+                        .p(px(metrics::COMPACT_PADDING))
+                        .bg(colors.field)
+                        .font_family("monospace")
+                        .text_size(px(studio::FONT_SUPPORTING))
+                        .child(raw[..end].to_owned()),
+                )
+                .when(end < raw.len(), |preview| {
+                    preview.child(studio::supporting(
+                        language.text(TextKey::MemoryCompareRawLimited),
+                        colors,
+                    ))
+                })
+        }
+        None => studio::supporting(language.text(TextKey::MemoryCompareUnavailable), colors),
     })
     .child(div().flex_1())
     .child(actions)
@@ -2692,15 +2662,52 @@ mod tests {
             .split_once("fn identity_label(")
             .unwrap()
             .0;
-        let show = card.find("\"memory-compare-show-dump\"").unwrap();
         let copy = card.find("\"memory-compare-copy-dump\"").unwrap();
         let diagnosis = card.find("\"memory-live-diagnosis\"").unwrap();
-        assert!(show < copy && copy < diagnosis);
+        assert!(copy < diagnosis);
         assert!(card.contains("current_session(this, session_id)"));
         assert!(card.contains("this.memory_compare_handoff(index, None, cx)"));
         assert_eq!(card.matches(".child(actions)").count(), 1);
-        assert!(card.rfind(".child(actions)").unwrap() > card.find("card.when(expanded").unwrap());
+        assert!(
+            card.rfind(".child(actions)").unwrap()
+                > card.find("TextKey::MemoryCompareRawPreview").unwrap()
+        );
         assert!(card.contains(".child(div().flex_1())"));
+    }
+
+    #[::core::prelude::v1::test]
+    fn device_cards_show_raw_previews_directly_without_a_shared_expansion_toggle() {
+        let source = include_str!("view.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap();
+        let card = source
+            .split_once("fn series_card(")
+            .unwrap()
+            .1
+            .split_once("fn identity_label(")
+            .unwrap()
+            .0;
+        for removed in [
+            "raw_target",
+            "memory-compare-show-dump",
+            "MemoryCompareShowDump",
+            "MemoryCompareHideDump",
+            "expanded",
+        ] {
+            assert!(!source.contains(removed), "obsolete dump toggle: {removed}");
+        }
+        assert!(card.contains("card.child(studio::supporting("));
+        assert!(card.contains("TextKey::MemoryCompareRawPreview"));
+        assert!(card.contains(".child(match raw {"));
+        assert!(card.contains(".filter(|_| series.error.is_none())"));
+        assert!(card.contains("raw.len().min(RAW_PREVIEW_BYTES)"));
+        assert!(card.contains("!raw.is_char_boundary(end)"));
+        assert!(card.contains(".max_h(px(200.))"));
+        assert!(card.contains(".overflow_y_scroll()"));
+        assert!(card.contains("TextKey::MemoryCompareRawLimited"));
+        assert!(card.contains("TextKey::MemoryCompareUnavailable"));
+        assert!(card.contains("cx.write_to_clipboard(ClipboardItem::new_string(raw.clone()))"));
     }
 
     #[::core::prelude::v1::test]
