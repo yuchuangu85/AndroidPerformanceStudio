@@ -6,6 +6,7 @@ use aps_memory::live_recording::{
     RecordingState, RecordingTarget, RecordingWriter,
 };
 use gpui_kit::component::input::{Input, InputState};
+use gpui_kit::component::scroll::ScrollableElement;
 use std::sync::Mutex;
 
 pub(super) type RecordingHandle = Arc<Mutex<RecordingWriter>>;
@@ -530,11 +531,13 @@ pub(super) fn controls(
     let mut row = div()
         .flex()
         .flex_wrap()
+        .flex_shrink_0()
         .items_center()
         .gap_2()
         .child(
             div()
                 .w(px(340.))
+                .max_w_full()
                 .child(Input::new(input).disabled(archive.busy)),
         )
         .child(
@@ -553,28 +556,41 @@ pub(super) fn controls(
             colors,
         ));
     }
-    let mut panel = crate::studio::card(colors)
-        .flex_shrink_0()
-        .child(crate::studio::section_title(
-            language.text(TextKey::MemoryCompareCurrentRecording),
-            colors,
-        ))
-        .child(row)
+    let mut body = div()
+        .id("memory-live-current-body")
+        .flex_1()
+        .min_h_0()
+        .min_w_0()
+        .overflow_y_scrollbar()
+        .flex()
+        .flex_col()
+        .gap(px(crate::studio::metrics::PANEL_GAP))
         .child(crate::studio::supporting(
             language.text(TextKey::MemoryCompareRecordingBudget),
             colors,
         ));
     if let Some(id) = &archive.current_id {
-        panel = panel.child(crate::studio::supporting(
+        body = body.child(crate::studio::supporting(
             format!("{}: {id}", language.text(TextKey::MemoryCompareRecordingId)),
             colors,
         ));
     }
     if let Some(error) = &archive.error {
-        panel =
-            panel.child(crate::studio::supporting(error.clone(), colors).text_color(colors.error));
+        body =
+            body.child(crate::studio::supporting(error.clone(), colors).text_color(colors.error));
     }
-    panel
+    crate::studio::card(colors)
+        .min_h_0()
+        .overflow_hidden()
+        .child(
+            crate::studio::section_title(
+                language.text(TextKey::MemoryCompareCurrentRecording),
+                colors,
+            )
+            .flex_shrink_0(),
+        )
+        .child(row)
+        .child(body)
 }
 
 pub(super) fn history_controls(
@@ -585,12 +601,16 @@ pub(super) fn history_controls(
     let language = workspace.language;
     let archive = &workspace.memory_compare.archive;
     let ready = !archive.busy && !workspace.memory_compare.running();
-    let mut panel = crate::studio::card(colors)
-        .flex_shrink_0()
-        .child(crate::studio::section_title(
-            language.text(TextKey::MemoryCompareRecordingHistory),
-            colors,
-        ))
+    let panel = crate::studio::card(colors)
+        .min_h_0()
+        .overflow_hidden()
+        .child(
+            crate::studio::section_title(
+                language.text(TextKey::MemoryCompareRecordingHistory),
+                colors,
+            )
+            .flex_shrink_0(),
+        )
         .child(
             crate::studio::compact_text_button(
                 "memory-live-list",
@@ -601,15 +621,24 @@ pub(super) fn history_controls(
             )
             .on_click(cx.listener(|this, _, _, cx| this.memory_compare_list_recordings(cx))),
         );
+    let mut history = div()
+        .id("memory-live-history-body")
+        .flex_1()
+        .min_h_0()
+        .min_w_0()
+        .overflow_y_scrollbar()
+        .flex()
+        .flex_col()
+        .gap(px(crate::studio::metrics::PANEL_GAP));
     if archive.recent.is_empty() {
-        panel = panel.child(crate::studio::supporting(
+        history = history.child(crate::studio::supporting(
             language.text(TextKey::MemoryCompareNoRecordings),
             colors,
         ));
     }
     for metadata in &archive.recent {
         let id = metadata.id.clone();
-        panel = panel.child(
+        history = history.child(
             crate::studio::compact_text_button(
                 SharedString::from(format!("memory-live-reopen-{id}")),
                 format!("{} · {}", metadata.scenario, metadata.id),
@@ -622,7 +651,7 @@ pub(super) fn history_controls(
             ),
         );
     }
-    panel
+    panel.child(history)
 }
 
 pub(super) fn full_summary(
@@ -905,6 +934,14 @@ mod tests {
         assert!(current.contains("ready && archive.loaded.is_some() && !workspace.export_busy"));
         assert!(history.contains("metadata.scenario, metadata.id"));
         assert!(history.contains("ready,\n                false,"));
+        assert!(current.contains(".id(\"memory-live-current-body\")"));
+        assert!(history.contains(".id(\"memory-live-history-body\")"));
+        for controls in [current, history] {
+            assert!(controls.contains(".flex_1()"));
+            assert!(controls.contains(".min_h_0()"));
+            assert!(controls.contains(".overflow_y_scrollbar()"));
+            assert!(controls.contains(".overflow_hidden()"));
+        }
     }
 
     fn process() -> DiagnosisProcess {

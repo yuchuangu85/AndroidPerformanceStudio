@@ -1445,7 +1445,14 @@ client (GPUI's default is a null client), so any provider request failed with
   cards, followed by the paired device-status cards, including on an empty session.
   The current card owns scenario input and recording controls; the history card
   owns the loaded recording list and its empty state, without implying disk-wide
-  discovery. Live raw previews stay directly visible in device cards;
+  discovery. Lay out the two recording cards in one horizontal row with equal
+  widths and equal heights. Keep their titles and recording actions visible;
+  the history list and current-recording details scroll vertically within their
+  respective cards. The row's ideal
+  height is 168px, capped at 45% of the remaining content height with a 132px
+  minimum to keep wrapped controls reachable. Capture's viewport flexes to fill the remaining page
+  height. This layout changes neither recording logic nor other categories or
+  the exported HTML layout. Live raw previews stay directly visible in device cards;
   Raw is an HTML-only section. Remove these cards from every other tab;
   keep verified full-recording summaries only in Summary, separate from controls.
   Label Growth "Growth analysis" / "增长分析"; place it after Summary and before
@@ -1529,10 +1536,13 @@ client (GPUI's default is a null client), so any provider request failed with
   The HTML report also has a fixed bottom sampling-status bar frozen at export.
 - In Capture & devices only, arrange device-status cards in equal-width
   pairs: two devices each use half the available row width. A single device
-  uses the full row; further devices continue in paired rows. Keep device
+  uses the full row; further devices continue in paired rows. Device rows share
+  the remaining Capture area equally, with a minimum usable row height; allow
+  outer vertical scrolling for extra rows or short windows. Keep device
   identity, latest attempt, errors and raw preview in their own card. Always
-  show each device's bounded raw preview without a show/hide toggle; previews
-  are independent and keep their scroll area and truncation notice. Put Copy
+  show each device's bounded raw preview without a show/hide toggle. Each raw
+  preview flexes to fill the remaining card body and scrolls independently;
+  retain the 16 KiB preview limit and truncation notice. Put Copy
   full dump and Freeze and start linked diagnosis, in that order,
   in the corresponding card footer, not beside the title or outside the card.
   Stretch paired cards to the same height and keep their footers bottom-aligned.

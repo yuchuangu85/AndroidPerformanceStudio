@@ -41,6 +41,9 @@ const OVERALL_CELL_PADDING_Y: f32 = 2.;
 const CHART_HEIGHT: f32 = 104.;
 const CHART_INSET_X: f32 = 3.;
 const CHART_INSET_Y: f32 = 8.;
+const RECORDING_ROW_HEIGHT: f32 = 168.;
+const RECORDING_ROW_MIN_HEIGHT: f32 = 132.;
+const DEVICE_ROW_MIN_HEIGHT: f32 = 260.;
 
 type ProcessList = SearchableVec<ProcessOption>;
 type ComparisonRows = Vec<(String, Vec<String>)>;
@@ -229,7 +232,9 @@ impl ImportWorkspace {
             ))
             .flex_1()
             .min_h_0()
-            .overflow_y_scroll()
+            .min_w_0()
+            .when(showing_capture, |content| content.overflow_hidden())
+            .when(!showing_capture, |content| content.overflow_y_scroll())
             .flex()
             .flex_col()
             .gap(px(metrics::CARD_GAP));
@@ -257,9 +262,27 @@ impl ImportWorkspace {
             state.section
         };
         content = content.when(showing_capture, |content| {
-            content
-                .child(super::archive::controls(self, &scenario, colors, cx))
-                .child(super::archive::history_controls(self, colors, cx))
+            content.child(
+                div()
+                    .w_full()
+                    .h(px(RECORDING_ROW_HEIGHT))
+                    .max_h(relative(0.45))
+                    .min_h(px(RECORDING_ROW_MIN_HEIGHT))
+                    .flex_shrink_0()
+                    .flex()
+                    .items_stretch()
+                    .gap(px(metrics::CARD_GAP))
+                    .child(
+                        super::archive::controls(self, &scenario, colors, cx)
+                            .flex_1()
+                            .min_w_0(),
+                    )
+                    .child(
+                        super::archive::history_controls(self, colors, cx)
+                            .flex_1()
+                            .min_w_0(),
+                    ),
+            )
         });
         if !showing_capture && let Some(error) = &state.archive.error {
             content = content.child(error_text(error.clone(), colors));
@@ -283,12 +306,19 @@ impl ImportWorkspace {
         }
 
         if showing_capture && let Some(session) = &state.session {
+            let mut devices = div()
+                .w_full()
+                .h_full()
+                .flex()
+                .flex_col()
+                .gap(px(metrics::CARD_GAP));
             for (row_index, series_row) in session.series.chunks(2).enumerate() {
                 let mut row = div()
                     .w_full()
+                    .flex_1()
+                    .min_h(px(DEVICE_ROW_MIN_HEIGHT))
                     .flex()
                     .items_stretch()
-                    .flex_shrink_0()
                     .gap(px(metrics::CARD_GAP));
                 for (offset, series) in series_row.iter().enumerate() {
                     let index = row_index * 2 + offset;
@@ -314,8 +344,17 @@ impl ImportWorkspace {
                 if session.series.len() > 1 && series_row.len() == 1 {
                     row = row.child(div().flex_1().min_w_0());
                 }
-                content = content.child(row);
+                devices = devices.child(row);
             }
+            content = content.child(
+                div()
+                    .id("memory-compare-devices")
+                    .flex_1()
+                    .min_h_0()
+                    .min_w_0()
+                    .overflow_y_scrollbar()
+                    .child(devices),
+            );
         }
         let tabs = div()
             .flex_shrink_0()
@@ -921,6 +960,7 @@ fn series_card(
     let actions = div()
         .flex()
         .flex_wrap()
+        .flex_shrink_0()
         .gap(px(metrics::PANEL_GAP))
         .child(
             studio::compact_text_button(
@@ -959,16 +999,20 @@ fn series_card(
             })),
         );
     let card = studio::card(colors)
-        .flex_shrink_0()
-        .child(series_label)
-        .child(studio::supporting(identity_label(series, language), colors))
-        .child(studio::supporting(
-            series.samples.back().map_or_else(
-                || language.text(TextKey::MemoryCompareWaiting).to_owned(),
-                |sample| attempt_label(sample, elapsed, language),
-            ),
-            colors,
-        ))
+        .min_h_0()
+        .overflow_hidden()
+        .child(series_label.flex_shrink_0())
+        .child(studio::supporting(identity_label(series, language), colors).flex_shrink_0())
+        .child(
+            studio::supporting(
+                series.samples.back().map_or_else(
+                    || language.text(TextKey::MemoryCompareWaiting).to_owned(),
+                    |sample| attempt_label(sample, elapsed, language),
+                ),
+                colors,
+            )
+            .flex_shrink_0(),
+        )
         .when(series.ended, |card| {
             card.child(error_text(
                 language.text(TextKey::MemoryCompareSegmentEnded).to_owned(),
@@ -981,10 +1025,9 @@ fn series_card(
                 colors,
             ))
         });
-    card.child(studio::supporting(
-        language.text(TextKey::MemoryCompareRawPreview),
-        colors,
-    ))
+    card.child(
+        studio::supporting(language.text(TextKey::MemoryCompareRawPreview), colors).flex_shrink_0(),
+    )
     .child(match raw {
         Some(raw) => {
             let mut end = raw.len().min(RAW_PREVIEW_BYTES);
@@ -992,14 +1035,20 @@ fn series_card(
                 end -= 1;
             }
             div()
+                .flex_1()
+                .min_h_0()
+                .min_w_0()
                 .flex()
                 .flex_col()
                 .gap(px(metrics::CARD_GAP))
                 .child(
                     div()
                         .id(("memory-compare-raw", index))
-                        .max_h(px(200.))
-                        .overflow_y_scroll()
+                        .flex_1()
+                        .min_h_0()
+                        .min_w_0()
+                        .overflow_y_scrollbar()
+                        .id(("memory-compare-raw-scroll", index))
                         .p(px(metrics::COMPACT_PADDING))
                         .bg(colors.field)
                         .font_family("monospace")
@@ -1007,15 +1056,16 @@ fn series_card(
                         .child(raw[..end].to_owned()),
                 )
                 .when(end < raw.len(), |preview| {
-                    preview.child(studio::supporting(
-                        language.text(TextKey::MemoryCompareRawLimited),
-                        colors,
-                    ))
+                    preview.child(
+                        studio::supporting(language.text(TextKey::MemoryCompareRawLimited), colors)
+                            .flex_shrink_0(),
+                    )
                 })
         }
-        None => studio::supporting(language.text(TextKey::MemoryCompareUnavailable), colors),
+        None => {
+            studio::supporting(language.text(TextKey::MemoryCompareUnavailable), colors).flex_1()
+        }
     })
-    .child(div().flex_1())
     .child(actions)
 }
 
@@ -2923,8 +2973,8 @@ mod tests {
         assert_eq!(source.matches("super::archive::controls(").count(), 1);
         assert_eq!(source.matches("series_card(\n").count(), 2); // call and function definition
         assert!(capture.contains("content = content.when(showing_capture, |content|"));
-        assert!(capture.contains(".child(super::archive::controls(self, &scenario, colors, cx))"));
-        assert!(capture.contains(".child(super::archive::history_controls(self, colors, cx))"));
+        assert!(capture.contains("super::archive::controls(self, &scenario, colors, cx)"));
+        assert!(capture.contains("super::archive::history_controls(self, colors, cx)"));
         assert!(capture.contains("if showing_capture && let Some(session) = &state.session {"));
         assert!(!capture.contains("showing_metrics && show_overview"));
         assert!(
@@ -3038,7 +3088,9 @@ mod tests {
             card.rfind(".child(actions)").unwrap()
                 > card.find("TextKey::MemoryCompareRawPreview").unwrap()
         );
-        assert!(card.contains(".child(div().flex_1())"));
+        assert!(card.contains(".min_h_0()"));
+        assert!(card.contains(".overflow_hidden()"));
+        assert!(!card.contains(".child(div().flex_1())"));
     }
 
     #[::core::prelude::v1::test]
@@ -3063,17 +3115,58 @@ mod tests {
         ] {
             assert!(!source.contains(removed), "obsolete dump toggle: {removed}");
         }
-        assert!(card.contains("card.child(studio::supporting("));
+        assert!(card.contains("card.child("));
         assert!(card.contains("TextKey::MemoryCompareRawPreview"));
         assert!(card.contains(".child(match raw {"));
         assert!(card.contains(".filter(|_| series.error.is_none())"));
         assert!(card.contains("raw.len().min(RAW_PREVIEW_BYTES)"));
         assert!(card.contains("!raw.is_char_boundary(end)"));
-        assert!(card.contains(".max_h(px(200.))"));
-        assert!(card.contains(".overflow_y_scroll()"));
+        assert!(!card.contains(".max_h(px(200.))"));
+        assert!(card.contains(".overflow_y_scrollbar()"));
+        assert!(card.contains(".id((\"memory-compare-raw-scroll\", index))"));
+        assert!(card.contains(".flex_1()"));
         assert!(card.contains("TextKey::MemoryCompareRawLimited"));
         assert!(card.contains("TextKey::MemoryCompareUnavailable"));
         assert!(card.contains("cx.write_to_clipboard(ClipboardItem::new_string(raw.clone()))"));
+    }
+
+    #[::core::prelude::v1::test]
+    fn capture_layout_bounds_recordings_and_fills_device_space_with_independent_scrolls() {
+        let source = include_str!("view.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap();
+        let capture = source
+            .split_once("content = content.when(showing_capture, |content|")
+            .unwrap()
+            .1
+            .split_once("let tabs = div()")
+            .unwrap()
+            .0;
+        let recordings = capture.split("if !showing_capture").next().unwrap();
+        assert!(recordings.contains(".h(px(RECORDING_ROW_HEIGHT))"));
+        assert!(recordings.contains(".max_h(relative(0.45))"));
+        assert!(recordings.contains(".min_h(px(RECORDING_ROW_MIN_HEIGHT))"));
+        assert!(recordings.contains(".items_stretch()"));
+        assert_eq!(recordings.matches(".flex_1()").count(), 2);
+        assert_eq!(recordings.matches(".min_w_0()").count(), 2);
+        assert!(!recordings.contains(".flex_wrap()"));
+        assert!(capture.contains(".min_h(px(DEVICE_ROW_MIN_HEIGHT))"));
+        assert!(capture.contains(".id(\"memory-compare-devices\")"));
+        assert!(capture.contains(".overflow_y_scrollbar()"));
+        let viewport = source
+            .split_once("let mut content = div()")
+            .unwrap()
+            .1
+            .split_once("let elapsed =")
+            .unwrap()
+            .0;
+        assert!(viewport.contains(".flex_1()"));
+        assert!(viewport.contains(".min_h_0()"));
+        assert!(viewport.contains(".when(showing_capture, |content| content.overflow_hidden())"));
+        assert!(
+            viewport.contains(".when(!showing_capture, |content| content.overflow_y_scroll())")
+        );
     }
 
     #[::core::prelude::v1::test]
