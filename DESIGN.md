@@ -1477,6 +1477,12 @@ client (GPUI's default is a null client), so any provider request failed with
   Objects (including Parcel memory) use a numeric comparison table, never charts.
   Total PSS/RSS/Swap PSS use one table above the scrollable content: Name is the
   first column, each device has a column, and each metric has its own row.
+  Render this table before a session exists, using discovered device columns
+  or a single placeholder column when no devices exist. Missing current values
+  display `-`; reported zero remains `0.00 MiB`. Once a session exists, retain
+  its bound device order instead of substituting the discovery list.
+  Only this top table uses 4px outer padding and 2px vertical cell padding;
+  retain the shared 8px horizontal spacing, typography and other table density.
   Values refresh from the newest observation, irrespective of the active section.
   Center table header titles and device labels horizontally, including the
   grouped PSS headers; keep numeric data cells right-aligned for comparison.

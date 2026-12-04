@@ -36,6 +36,7 @@ const RAW_PREVIEW_BYTES: usize = 16 * 1024;
 const CHARTS_PER_ROW: usize = 3;
 const COMPARISON_LABEL_WIDTH: f32 = 132.;
 const COMPARISON_DEVICE_WIDTH: f32 = 128.;
+const OVERALL_CELL_PADDING_Y: f32 = 2.;
 const CHART_HEIGHT: f32 = 104.;
 const CHART_INSET_X: f32 = 3.;
 const CHART_INSET_Y: f32 = 8.;
@@ -470,9 +471,7 @@ impl ImportWorkspace {
         }
         studio::page_fill(colors)
             .child(actions)
-            .when_some(state.session.as_ref(), |page, session| {
-                page.child(overall_values(&session.series, language, colors))
-            })
+            .child(overall_values(state, language, colors))
             .child(tabs)
             .child(content)
             .into_any_element()
@@ -855,7 +854,7 @@ fn attempt_label(sample: &super::TimedSample, elapsed: Duration, language: Langu
 /// misleading live value after a failed or omitted observation.
 fn current_value_label(series: &Series, key: &MetricKey, language: Language) -> String {
     series.current_value(key).map_or_else(
-        || language.text(TextKey::MemoryCompareUnavailable).to_owned(),
+        || "-".to_owned(),
         |value| match key.unit {
             MetricUnit::Kib => language.format(
                 TextKey::MemoryCompareValue,
@@ -888,32 +887,76 @@ fn overall_keys() -> [MetricKey; 3] {
     })
 }
 
-fn overall_values(series: &[Series], language: Language, colors: &StudioColors) -> Div {
+fn overall_table_data(
+    state: &super::LiveCompareUi,
+    language: Language,
+) -> (Vec<String>, ComparisonRows) {
+    let series = state
+        .session
+        .as_ref()
+        .map_or(&[][..], |session| session.series.as_slice());
+    let mut columns: Vec<_> = if series.is_empty() {
+        state
+            .devices
+            .iter()
+            .map(|row| row.device.model().to_owned())
+            .collect()
+    } else {
+        series.iter().map(device_name).collect()
+    };
+    if columns.is_empty() {
+        columns.push("-".to_owned());
+    }
     let rows = overall_keys()
         .iter()
         .map(|key| {
             (
                 format!("Total {}", key.measure),
-                series
-                    .iter()
-                    .map(|device| current_value_label(device, key, language))
-                    .collect(),
+                if series.is_empty() {
+                    vec!["-".to_owned(); columns.len()]
+                } else {
+                    series
+                        .iter()
+                        .map(|device| current_value_label(device, key, language))
+                        .collect()
+                },
             )
         })
         .collect();
+    (columns, rows)
+}
+
+fn overall_values(state: &super::LiveCompareUi, language: Language, colors: &StudioColors) -> Div {
+    let (columns, rows) = overall_table_data(state, language);
     studio::card(colors)
+        .p(px(metrics::WORKSPACE_PADDING))
         .min_w_0()
         .flex_shrink_0()
-        .child(comparison_table(
+        .child(comparison_table_with_columns(
             "memory-compare-overall-values".into(),
-            series,
+            columns,
             rows,
             language,
             colors,
+            OVERALL_CELL_PADDING_Y,
         ))
 }
 
 fn comparison_heading(series: &[Series], language: Language, colors: &StudioColors) -> Div {
+    comparison_heading_with_columns(
+        series.iter().map(device_name),
+        language,
+        colors,
+        metrics::COMPACT_PADDING,
+    )
+}
+
+fn comparison_heading_with_columns(
+    columns: impl IntoIterator<Item = String>,
+    language: Language,
+    colors: &StudioColors,
+    padding_y: f32,
+) -> Div {
     div()
         .w_full()
         .flex()
@@ -922,33 +965,40 @@ fn comparison_heading(series: &[Series], language: Language, colors: &StudioColo
             div()
                 .w(px(COMPARISON_LABEL_WIDTH))
                 .flex_shrink_0()
-                .p(px(metrics::COMPACT_PADDING))
+                .px(px(metrics::COMPACT_PADDING))
+                .py(px(padding_y))
                 .text_center()
                 .child(studio::supporting(
                     language.text(TextKey::MemoryCompareName),
                     colors,
                 )),
         )
-        .children(series.iter().enumerate().map(|(index, series)| {
+        .children(columns.into_iter().enumerate().map(|(index, name)| {
             div()
                 .flex_1()
                 .min_w(px(COMPARISON_DEVICE_WIDTH))
-                .p(px(metrics::COMPACT_PADDING))
+                .px(px(metrics::COMPACT_PADDING))
+                .py(px(padding_y))
                 .border_l_1()
                 .border_color(colors.border)
                 .child(
-                    label_swatch(
-                        device_name(series),
-                        Some(series_color(index, colors)),
-                        colors,
-                    )
-                    .w_full()
-                    .justify_center(),
+                    label_swatch(name, Some(series_color(index, colors)), colors)
+                        .w_full()
+                        .justify_center(),
                 )
         }))
 }
 
 fn comparison_row(title: impl IntoElement, values: Vec<String>, colors: &StudioColors) -> Div {
+    comparison_row_with_padding(title, values, colors, metrics::COMPACT_PADDING)
+}
+
+fn comparison_row_with_padding(
+    title: impl IntoElement,
+    values: Vec<String>,
+    colors: &StudioColors,
+    padding_y: f32,
+) -> Div {
     div()
         .w_full()
         .flex()
@@ -958,14 +1008,16 @@ fn comparison_row(title: impl IntoElement, values: Vec<String>, colors: &StudioC
             div()
                 .w(px(COMPARISON_LABEL_WIDTH))
                 .flex_shrink_0()
-                .p(px(metrics::COMPACT_PADDING))
+                .px(px(metrics::COMPACT_PADDING))
+                .py(px(padding_y))
                 .child(title),
         )
         .children(values.into_iter().map(|value| {
             div()
                 .flex_1()
                 .min_w(px(COMPARISON_DEVICE_WIDTH))
-                .p(px(metrics::COMPACT_PADDING))
+                .px(px(metrics::COMPACT_PADDING))
+                .py(px(padding_y))
                 .border_l_1()
                 .border_color(colors.border)
                 .text_right()
@@ -980,6 +1032,24 @@ fn comparison_table(
     language: Language,
     colors: &StudioColors,
 ) -> impl IntoElement {
+    comparison_table_with_columns(
+        id,
+        series.iter().map(device_name).collect(),
+        rows,
+        language,
+        colors,
+        metrics::COMPACT_PADDING,
+    )
+}
+
+fn comparison_table_with_columns(
+    id: SharedString,
+    columns: Vec<String>,
+    rows: ComparisonRows,
+    language: Language,
+    colors: &StudioColors,
+    padding_y: f32,
+) -> impl IntoElement {
     div()
         .id(id)
         .w_full()
@@ -989,13 +1059,20 @@ fn comparison_table(
             div()
                 .w_full()
                 .min_w(px(
-                    COMPARISON_LABEL_WIDTH + COMPARISON_DEVICE_WIDTH * series.len() as f32
+                    COMPARISON_LABEL_WIDTH + COMPARISON_DEVICE_WIDTH * columns.len() as f32
                 ))
                 .flex()
                 .flex_col()
-                .child(comparison_heading(series, language, colors))
+                .child(comparison_heading_with_columns(
+                    columns, language, colors, padding_y,
+                ))
                 .children(rows.into_iter().map(|(title, values)| {
-                    comparison_row(studio::supporting(title, colors), values, colors)
+                    comparison_row_with_padding(
+                        studio::supporting(title, colors),
+                        values,
+                        colors,
+                        padding_y,
+                    )
                 })),
         )
 }
@@ -2874,6 +2951,62 @@ mod tests {
                     && key.category == "Total"
                     && key.unit == MetricUnit::Kib)
         );
+        for language in [Language::English, Language::SimplifiedChinese] {
+            let mut state = super::super::LiveCompareUi::default();
+            let (columns, rows) = overall_table_data(&state, language);
+            assert_eq!(columns, ["-"]);
+            assert_eq!(
+                rows.iter().map(|row| row.0.as_str()).collect::<Vec<_>>(),
+                ["Total PSS", "Total RSS", "Total Swap PSS"]
+            );
+            assert!(rows.iter().all(|row| row.1 == ["-"]));
+            state.devices = aps_adb::parse_devices(
+                "List of devices attached\nleft device model:First\nright device model:Second\n",
+            )
+            .unwrap()
+            .into_iter()
+            .map(|device| DeviceRow {
+                device,
+                processes: Vec::new(),
+                selected: None,
+                error: None,
+            })
+            .collect();
+            let (columns, rows) = overall_table_data(&state, language);
+            assert_eq!(columns, ["First", "Second"]);
+            assert!(rows.iter().all(|row| row.1 == ["-", "-"]));
+            let mut sampled = table_series("right", "Second (right)");
+            sampled.samples.push_back(super::super::TimedSample {
+                started: Duration::ZERO,
+                elapsed: Duration::from_secs(1),
+                metrics: Some(std::collections::BTreeMap::from([
+                    (overall_keys()[0].clone(), 0),
+                    (overall_keys()[1].clone(), 2_048),
+                ])),
+                accounting: BTreeSet::new(),
+                error: None,
+            });
+            state.session = Some(Session {
+                id: 1,
+                started: std::time::Instant::now(),
+                stopped_at: Some(Duration::from_secs(1)),
+                cancel: aps_platform::CancellationToken::new(),
+                series: vec![sampled, table_series("left", "First (left)")],
+                analysis: analysis::AnalysisState::default(),
+            });
+            let (columns, rows) = overall_table_data(&state, language);
+            assert_eq!(columns, ["Second", "First"]);
+            assert_eq!(rows[0].1, ["0.00 MiB", "-"]);
+            assert_eq!(rows[1].1, ["2.00 MiB", "-"]);
+            assert_eq!(rows[2].1, ["-", "-"]);
+            state.session.as_mut().unwrap().series[0].error = Some("timeout".into());
+            assert!(
+                overall_table_data(&state, language)
+                    .1
+                    .iter()
+                    .all(|row| row.1 == ["-", "-"])
+            );
+        }
     }
 
     fn table_series(serial: &str, label: &str) -> Series {
@@ -2991,7 +3124,7 @@ mod tests {
             .push_back(sample(None, 1_500, 1_600));
         assert_eq!(
             current_value_label(&session.series[0], &key, Language::English),
-            "Unavailable"
+            "-"
         );
         let rows = metric_summary_rows(&session.series, &key, &session, Language::English);
         assert_eq!(rows[0].1, ["Unavailable", "Unavailable"]);
@@ -3006,15 +3139,16 @@ mod tests {
             .next()
             .unwrap();
         let overall = source
-            .split_once("fn overall_values(")
+            .split_once("fn overall_table_data(")
             .unwrap()
             .1
             .split_once("fn comparison_heading(")
             .unwrap()
             .0;
         assert_eq!(overall.matches("studio::card(colors)").count(), 1);
-        assert!(overall.contains(".child(comparison_table("));
+        assert!(overall.contains(".child(comparison_table_with_columns("));
         assert!(overall.contains("current_value_label(device, key, language)"));
+        assert!(source.contains(".child(overall_values(state, language, colors))"));
         let heading = source
             .split_once("fn comparison_heading(")
             .unwrap()
@@ -3023,7 +3157,7 @@ mod tests {
             .unwrap()
             .0;
         assert!(heading.contains("TextKey::MemoryCompareName"));
-        assert!(heading.contains("device_name(series)"));
+        assert!(heading.contains("series.iter().map(device_name)"));
         let metric = source
             .split_once("fn metric_card(")
             .unwrap()
