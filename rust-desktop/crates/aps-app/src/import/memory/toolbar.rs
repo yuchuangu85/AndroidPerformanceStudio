@@ -129,10 +129,7 @@ impl ImportWorkspace {
                 .on_click(cx.listener(|this, _, _, cx| this.memory_pick_mapping(cx))),
             );
         }
-        if matches!(
-            task,
-            MemoryTask::HeapInvestigation | MemoryTask::Diagnosis | MemoryTask::Allocations
-        ) {
+        if task == MemoryTask::HeapInvestigation || task.views().len() > 1 {
             root = root.child(studio::divider(colors)).child(evidence);
         }
         root.into_any_element()

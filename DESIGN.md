@@ -1361,8 +1361,25 @@ client (GPUI's default is a null client), so any provider request failed with
   must not disconnect its live Agent. English/Chinese labels use shared resources.
 - Keep the existing compact controls, palette and typography. The evidence row
   wraps on narrow windows; task navigation scrolls if needed. No new dependency.
+- Mount the evidence row only when it contains heap actions or multiple evidence
+  views. Scenario Diagnosis has one view and owns its actions in the page; do not
+  reserve an empty 36px evidence row beneath its navigation.
 - Verify exhaustive task/view membership, contextual capture/cancel ownership,
   source selection, locale completeness, memory regressions and native layout.
+
+### Scenario Diagnosis Trends (2026-12-04)
+
+- Show PSS, RSS and Swap PSS trends and all classified PSS trends with MiB on
+  the vertical axis and host-relative elapsed seconds on the horizontal axis.
+  Display numeric zero, midpoint and maximum/end ticks on both axes, including
+  a single observation or an empty series. Keep the existing stored KiB and ms
+  values and comparison thresholds unchanged; divide KiB by 1024 only for display.
+- Reserve explicit axis-label gutters. Tick positions, grid lines, stage markers
+  and data points must share the same plotting bounds and scale. Keep tiny, zero
+  and large values legible; missing values are absent observations, never zero.
+- Preserve each chart's gap policy, heap-capture pauses and phase boundaries.
+  Class trends must not connect across stages. Draw isolated valid points as
+  markers even when there is no adjacent valid segment.
 
 ### Allocation Investigation Workspace (2026-12-03)
 

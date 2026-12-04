@@ -323,7 +323,6 @@ fn category_trend(
     category: MemoryCategory,
     colors: &StudioColors,
 ) -> AnyElement {
-    let end = run.last_ms().max(1);
     let samples = run
         .samples
         .iter()
@@ -333,79 +332,14 @@ fn category_trend(
                 .and_then(|_| category.value(&sample.breakdown));
             (sample.end_ms, value)
         })
-        .collect::<Vec<_>>();
-    let ceiling = samples
-        .iter()
-        .filter_map(|(_, v)| *v)
-        .max()
-        .unwrap_or(1)
-        .max(1);
-    let gap = run.sample_interval_ms.saturating_mul(2);
-    let markers = run
-        .markers
-        .iter()
-        .skip(1)
-        .map(|marker| marker.at_ms)
-        .collect::<Vec<_>>();
-    let heap_windows = run
-        .heaps
-        .iter()
-        .map(|heap| (heap.start_ms, heap.end_ms))
-        .collect::<Vec<_>>();
-    let border = colors.border;
-    let accent = colors.accent;
-    canvas(
-        |_, _, _| (),
-        move |bounds, _, window, _| {
-            window.paint_quad(fill(bounds, border.alpha(0.2)));
-            let x = |at: u64| bounds.origin.x + bounds.size.width * (at as f64 / end as f64) as f32;
-            let y = |value: u64| {
-                bounds.origin.y
-                    + bounds.size.height * (1.0 - (value as f64 / ceiling as f64) as f32)
-            };
-            for at in &markers {
-                window.paint_quad(fill(
-                    Bounds::new(
-                        point(x(*at), bounds.origin.y),
-                        size(px(1.), bounds.size.height),
-                    ),
-                    border,
-                ));
-            }
-            let mut prev: Option<(u64, u64)> = None;
-            for &(at, value) in &samples {
-                if let Some(value) = value {
-                    if let Some((before, height)) = prev
-                        && at.saturating_sub(before) <= gap
-                        && !markers.iter().any(|mark| before <= *mark && at >= *mark)
-                        && !heap_windows
-                            .iter()
-                            .any(|(start, end)| *start < at && before < *end)
-                    {
-                        let mut path = PathBuilder::stroke(px(1.));
-                        path.move_to(point(x(before), y(height)));
-                        path.line_to(point(x(at), y(value)));
-                        if let Ok(path) = path.build() {
-                            window.paint_path(path, accent);
-                        }
-                    }
-                    window.paint_quad(fill(
-                        Bounds::new(
-                            point(x(at) - px(1.), y(value) - px(1.)),
-                            size(px(2.), px(2.)),
-                        ),
-                        accent,
-                    ));
-                    prev = Some((at, value));
-                } else {
-                    prev = None;
-                }
-            }
-        },
+        .collect();
+    super::diagnosis::trend::render(
+        run,
+        samples,
+        true,
+        format!("diagnosis-category-{category:?}"),
+        colors,
     )
-    .h(px(55.))
-    .w_full()
-    .into_any_element()
 }
 
 pub(super) fn render_usage_comparison(

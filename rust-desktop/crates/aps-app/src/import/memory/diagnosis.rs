@@ -24,6 +24,8 @@ use std::{
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+pub(super) mod trend;
+
 const INTERVAL_MS: u64 = 2_000;
 
 impl EventEmitter<OpenVerifiedMemoryField> for ImportWorkspace {}
@@ -1494,7 +1496,7 @@ fn state_label(lang: Language, state: DiagnosisState) -> &'static str {
 
 fn render_trend(run: &DiagnosisSession, lang: Language, colors: &StudioColors) -> Div {
     let mut body = div().flex().flex_col().gap_1().child(studio::section_title(
-        bilingual(lang, "Memory trend (KiB)", "内存趋势（KiB）"),
+        bilingual(lang, "Memory trend (MiB)", "内存趋势（MiB）"),
         colors,
     ));
     for (label, values) in [
@@ -1514,87 +1516,25 @@ fn render_trend(run: &DiagnosisSession, lang: Language, colors: &StudioColors) -
                 .collect::<Vec<_>>(),
         ),
     ] {
-        let max = values.iter().flatten().copied().max().unwrap_or(1).max(1);
         let points: Vec<_> = run
             .samples
             .iter()
             .zip(values)
             .map(|(row, value)| (row.end_ms, value))
             .collect();
-        let end = run.last_ms().max(1);
-        let stage_positions: Vec<_> = run.markers.iter().skip(1).map(|mark| mark.at_ms).collect();
-        let dump_windows: Vec<_> = run
-            .heaps
-            .iter()
-            .map(|heap| (heap.start_ms, heap.end_ms))
-            .collect();
-        let max_gap = run.sample_interval_ms.saturating_mul(3);
-        let color = colors.accent;
-        let border = colors.border;
         let valid = points.iter().filter(|(_, value)| value.is_some()).count();
-        body = body.child(studio::supporting(
-            format!(
-                "{label} · 0–{max} KiB · {valid}/{} · 0–{:.1}s",
-                points.len(),
-                end as f64 / 1000.
-            ),
-            colors,
-        ));
-        if valid == 0 {
-            continue;
-        }
-        body = body.child(
-            canvas(
-                |_, _, _| (),
-                move |bounds, _, window, _| {
-                    let at = |ms: u64, value: u64| {
-                        point(
-                            bounds.origin.x + bounds.size.width * (ms as f64 / end as f64) as f32,
-                            bounds.origin.y
-                                + bounds.size.height * (1.0 - (value as f64 / max as f64) as f32),
-                        )
-                    };
-                    window.paint_quad(fill(bounds, border.alpha(0.15)));
-                    for &ms in &stage_positions {
-                        let x = at(ms, max).x;
-                        window.paint_quad(fill(
-                            Bounds::new(
-                                point(x, bounds.origin.y),
-                                size(px(1.), bounds.size.height),
-                            ),
-                            border,
-                        ));
-                    }
-                    for pair in points.windows(2) {
-                        let [(a, Some(av)), (b, Some(bv))] = pair else {
-                            continue;
-                        };
-                        if b.saturating_sub(*a) > max_gap
-                            || dump_windows
-                                .iter()
-                                .any(|&(start, end)| start < *b && *a < end)
-                        {
-                            continue;
-                        }
-                        let mut path = PathBuilder::stroke(px(1.));
-                        path.move_to(at(*a, *av));
-                        path.line_to(at(*b, *bv));
-                        if let Ok(path) = path.build() {
-                            window.paint_path(path, color);
-                        }
-                    }
-                    if valid == 1
-                        && let Some((ms, Some(value))) =
-                            points.iter().find(|(_, value)| value.is_some())
-                    {
-                        let p = at(*ms, *value);
-                        window.paint_quad(fill(Bounds::new(p, size(px(2.), px(2.))), color));
-                    }
-                },
-            )
-            .w_full()
-            .h(px(55.)),
-        );
+        body = body
+            .child(studio::supporting(
+                format!("{label} · {valid}/{}", points.len()),
+                colors,
+            ))
+            .child(trend::render(
+                run,
+                points,
+                false,
+                format!("diagnosis-trend-{label}"),
+                colors,
+            ));
     }
     body
 }
