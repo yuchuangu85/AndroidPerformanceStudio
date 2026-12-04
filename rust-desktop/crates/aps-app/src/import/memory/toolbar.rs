@@ -298,6 +298,9 @@ impl ImportWorkspace {
     ) -> AnyElement {
         let language = self.language;
         let loading = self.memory_state.loading || self.busy;
+        let live_status = (self.memory_state.view_mode == MemoryViewMode::LiveCompare)
+            .then(|| self.memory_compare_status_text())
+            .flatten();
         let error = self
             .memory_state
             .error
@@ -322,6 +325,13 @@ impl ImportWorkspace {
             .border_color(colors.border)
             .bg(colors.toolbar)
             .overflow_x_scrollbar();
+        if let Some(status) = &live_status {
+            row = row.child(
+                studio::supporting(status.clone(), colors)
+                    .flex_shrink_0()
+                    .whitespace_nowrap(),
+            );
+        }
         if loading {
             row = row
                 .child(
@@ -365,7 +375,7 @@ impl ImportWorkspace {
                     .child(notice.clone()),
             );
         }
-        if !loading && error.is_none() && notice.is_none() {
+        if !loading && error.is_none() && notice.is_none() && live_status.is_none() {
             let idle = match self.memory_state.snapshot.as_ref() {
                 Some(snapshot) => {
                     let counts = language.format(
@@ -463,6 +473,27 @@ mod tests {
     use super::evidence_lines;
     use aps_memory::MemorySnapshot;
     use aps_ui_foundation::Language;
+
+    #[test]
+    fn live_compare_uses_the_existing_status_bar_without_snapshot_idle_text() {
+        let source = include_str!("toolbar.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap();
+        let footer = source.split_once("fn render_memory_status(").unwrap().1;
+        assert!(footer.contains("self.memory_state.view_mode == MemoryViewMode::LiveCompare"));
+        assert!(footer.contains(".then(|| self.memory_compare_status_text())"));
+        assert!(footer.contains("if let Some(status) = &live_status"));
+        assert!(footer.contains("notice.is_none() && live_status.is_none()"));
+        assert!(footer.contains("self.import_duration_text()"));
+        let view = include_str!("live_compare/view.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap();
+        assert!(!view.contains("TextKey::MemoryCompareRunning"));
+        assert!(!view.contains("TextKey::MemoryCompareStopped"));
+        assert!(!view.contains("TextKey::MemoryCompareElapsed"));
+    }
 
     #[test]
     fn task_navigation_is_separate_from_evidence_and_actions() {

@@ -1405,11 +1405,14 @@ client (GPUI's default is a null client), so any provider request failed with
 
 - Device/process selector groups follow Export HTML directly in the command
   toolbar, separated from the preceding actions by a theme-owned vertical rule
-  attached to the first device group. Keep equal fixed-width 420px groups with
-  wider device-name space and compact
+  attached to the first device group. Size groups to their contents rather than
+  reserving a 420px width. Cap device names at 220px, followed by a 4px gap and
   fixed 180px process pickers, independent selection and per-device status.
   Wrap complete groups onto the next toolbar line when space is insufficient;
   do not reserve a separate device-selection card in the scrollable content.
+- Refresh, Start comparison, Stop and Export HTML reuse the Memory navigation
+  toolbar button component: 24px height and 11px supporting text, including its
+  disabled and accent states. Keep their existing enablement and callbacks.
 - Place the Notes tab directly after Budget. Show the full introductory sampling
   note, dynamic selected-device count, and metric/observation/timing notes only
   in Notes; do not keep these explanations permanently visible in the main view.
@@ -1423,11 +1426,17 @@ client (GPUI's default is a null client), so any provider request failed with
   parenthesized bound-serial suffix; toolbar titles use `device.model()`.
   This display-only shortening does not change ADB identity, sampling, archives
   or HTML export, and bound process identity remains available in diagnostics.
-- Hide the verified full-recording summary, verification digest, paging and
-  full-run metrics on the resolved Memory detail tab, including automatic tab
-  fallback. Keep scenario input, saved recordings, evidence export, errors and
-  recent-recording actions available; other metric tabs retain the summary.
-- Below the sampling-state card, arrange device-status cards in equal-width
+- The Memory detail content area only shows individual metric cards that follow
+  the PSS accounting panel in the old layout. Hide recording controls/summaries,
+  device-status cards, global analysis controls and the PSS panel on this tab,
+  including automatic tab fallback. Keep shared toolbar, live totals, tabs and
+  status bar. App Summary retains investigation/accounting content but omits
+  its bottom metric charts. Other tabs and HTML exports keep their workflows.
+- Put sampling/stopped state, session elapsed time and rolling-history duration
+  in the existing bottom status bar, not a separate content card. Live session
+  status replaces idle snapshot text while leaving notices and errors visible.
+  Stopping freezes the displayed elapsed time. Do not add a second footer.
+- Arrange device-status cards in equal-width
   pairs: two devices each use half the available row width. A single device
   uses the full row; further devices continue in paired rows. Keep device
   identity, latest attempt, errors and raw preview in their own card. Put Show
@@ -1444,6 +1453,8 @@ client (GPUI's default is a null client), so any provider request failed with
   Total PSS/RSS/Swap PSS use one table above the scrollable content: Name is the
   first column, each device has a column, and each metric has its own row.
   Values refresh from the newest observation, irrespective of the active section.
+  Center table header titles and device labels horizontally, including the
+  grouped PSS headers; keep numeric data cells right-aligned for comparison.
   Desktop and report charts reserve a Y-axis gutter with a visible axis and
   labeled zero, midpoint and maximum ticks. Memory ticks display MiB; counts keep
   count units. Labels and curves share one scale; empty/tiny ranges stay legible.
@@ -1503,7 +1514,7 @@ client (GPUI's default is a null client), so any provider request failed with
   their sums, preserve unknown vendor rows and expose signed accounting gaps.
   Never invent a balancing category or add these views together. Rank Top 5
   positive baseline growth separately in each view.
-- In the live UI, render each view's PSS share as a comparison table with
+- In the live UI, render App Summary PSS share as a comparison table with
   two-level headers: the first column holds category titles; each device has a
   group header in its series color above PSS (MiB) and Share (%) columns. Include
   reported Total PSS, original categories and the signed accounting difference.
@@ -1512,6 +1523,10 @@ client (GPUI's default is a null client), so any provider request failed with
   windows. Keep Top 5 growth and its linked-diagnosis and follow-up investigation
   actions outside this table. This UI change does not alter the HTML export
   format.
+- Live chart time labels use three equal-width slots aligned left, center and
+  right, so unequal endpoint text cannot move the midpoint label. Plot rendering
+  and pointer mapping share the same inset bounds; retain missing-sample gaps,
+  isolated-point markers and the signed value scale.
 - Shared-cursor values use actual nearby attempts, never interpolation or a
   fallback across failures. Cross-device instantaneous difference means first
   device minus the other, in one standard metric's original unit. Require

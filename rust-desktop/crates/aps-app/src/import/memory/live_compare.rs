@@ -339,6 +339,29 @@ impl LiveCompareUi {
 }
 
 impl ImportWorkspace {
+    pub(in crate::import::memory) fn memory_compare_status_text(&self) -> Option<String> {
+        let session = self.memory_compare.session.as_ref()?;
+        let state = self.language.text(if session.running() {
+            TextKey::MemoryCompareRunning
+        } else {
+            TextKey::MemoryCompareStopped
+        });
+        Some(format!(
+            "{} · {}",
+            state,
+            self.language.format(
+                TextKey::MemoryCompareElapsed,
+                &[
+                    (
+                        "time",
+                        &format!("{:.1}", session.latest_elapsed().as_secs_f64())
+                    ),
+                    ("window", &HISTORY_WINDOW.as_secs()),
+                ],
+            )
+        ))
+    }
+
     fn memory_compare_set_baseline(&mut self, cx: &mut Context<Self>) {
         if let Some(session) = &mut self.memory_compare.session {
             session.set_baseline();
@@ -954,6 +977,41 @@ fn read_sample(
 mod tests {
     use super::*;
     use aps_adb::parse_devices;
+
+    #[::core::prelude::v1::test]
+    fn footer_status_tracks_sampling_and_freezes_elapsed_time_after_stop() {
+        for language in [
+            aps_ui_foundation::Language::English,
+            aps_ui_foundation::Language::SimplifiedChinese,
+        ] {
+            let mut workspace =
+                ImportWorkspace::new(aps_ui_foundation::Destination::Memory, language);
+            assert!(workspace.memory_compare_status_text().is_none());
+            workspace.memory_compare.session = Some(Session {
+                id: 1,
+                started: Instant::now(),
+                stopped_at: None,
+                cancel: CancellationToken::new(),
+                series: Vec::new(),
+                analysis: analysis::AnalysisState::default(),
+            });
+            let running = workspace.memory_compare_status_text().unwrap();
+            assert!(running.starts_with(language.text(TextKey::MemoryCompareRunning)));
+            assert!(running.contains("120"));
+            workspace
+                .memory_compare
+                .session
+                .as_mut()
+                .unwrap()
+                .stopped_at = Some(Duration::from_millis(1500));
+            let stopped = workspace.memory_compare_status_text().unwrap();
+            assert!(stopped.starts_with(language.text(TextKey::MemoryCompareStopped)));
+            assert!(stopped.contains("1.5"));
+            workspace.memory_compare.session.as_mut().unwrap().started =
+                Instant::now() - Duration::from_secs(30);
+            assert_eq!(workspace.memory_compare_status_text().unwrap(), stopped);
+        }
+    }
 
     fn target(serial: &str, pid: u32) -> Target {
         Target {

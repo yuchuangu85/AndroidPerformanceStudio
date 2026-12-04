@@ -1,5 +1,6 @@
 //! Presentation for the session-owned, per-device live memory comparison.
 
+use super::super::widgets::toolbar_button;
 use super::analysis::{self, DisplayMode, PairIssue, TimeRange};
 use super::axis::SignedAxisScale;
 #[path = "interaction.rs"]
@@ -35,6 +36,9 @@ const RAW_PREVIEW_BYTES: usize = 16 * 1024;
 const CHARTS_PER_ROW: usize = 3;
 const COMPARISON_LABEL_WIDTH: f32 = 132.;
 const COMPARISON_DEVICE_WIDTH: f32 = 128.;
+const CHART_HEIGHT: f32 = 104.;
+const CHART_INSET_X: f32 = 3.;
+const CHART_INSET_Y: f32 = 8.;
 
 type ProcessList = SearchableVec<ProcessOption>;
 type ComparisonRows = Vec<(String, Vec<String>)>;
@@ -130,7 +134,7 @@ impl ImportWorkspace {
             .items_center()
             .gap(px(metrics::PANEL_GAP))
             .child(
-                studio::text_button(
+                toolbar_button(
                     "memory-compare-refresh",
                     language.text(TextKey::MemoryCompareRefresh),
                     !running && !state.discovering,
@@ -140,7 +144,7 @@ impl ImportWorkspace {
                 .on_click(cx.listener(|this, _, _, cx| this.memory_compare_refresh(cx))),
             )
             .child(
-                studio::text_button(
+                toolbar_button(
                     "memory-compare-start",
                     language.text(TextKey::MemoryCompareStart),
                     state.can_start() && self.diagnosis_handoff_ready(),
@@ -150,7 +154,7 @@ impl ImportWorkspace {
                 .on_click(cx.listener(|this, _, _, cx| this.memory_compare_start(cx))),
             )
             .child(
-                studio::text_button(
+                toolbar_button(
                     "memory-compare-stop",
                     language.text(TextKey::MemoryCompareStop),
                     running,
@@ -160,7 +164,7 @@ impl ImportWorkspace {
                 .on_click(cx.listener(|this, _, _, cx| this.memory_compare_stop(cx))),
             )
             .child(
-                studio::text_button(
+                toolbar_button(
                     "memory-compare-export-html",
                     language.text(TextKey::MemoryCompareExportHtml),
                     self.memory_compare_export_ready(),
@@ -176,7 +180,6 @@ impl ImportWorkspace {
             );
             actions = actions.child(
                 device_row(row, Some(color), can_select, language, colors, window, cx)
-                    .w(px(420.))
                     .max_w_full()
                     .flex_shrink_0()
                     .when(index == 0, |device| {
@@ -225,8 +228,11 @@ impl ImportWorkspace {
         } else {
             state.section
         };
+        let show_overview = section != MetricSection::Detail;
         let archive_controls = super::archive::controls(self, section, &scenario, colors, cx);
-        content = content.when(!showing_notes, |content| content.child(archive_controls));
+        content = content.when(!showing_notes && show_overview, |content| {
+            content.child(archive_controls)
+        });
         if !showing_notes && let Some(error) = &state.discovery_error {
             content = content.child(studio::card(colors).flex_shrink_0().child(error_text(
                 language.format(TextKey::MemoryCompareRefreshFailed, &[("error", error)]),
@@ -245,29 +251,10 @@ impl ImportWorkspace {
             );
         }
 
-        if !showing_notes && let Some(session) = &state.session {
-            content = content.child(
-                studio::card(colors)
-                    .flex_shrink_0()
-                    .child(studio::section_title(
-                        language.text(if running {
-                            TextKey::MemoryCompareRunning
-                        } else {
-                            TextKey::MemoryCompareStopped
-                        }),
-                        colors,
-                    ))
-                    .child(studio::supporting(
-                        language.format(
-                            TextKey::MemoryCompareElapsed,
-                            &[
-                                ("time", &elapsed_number(elapsed)),
-                                ("window", &HISTORY_WINDOW.as_secs()),
-                            ],
-                        ),
-                        colors,
-                    )),
-            );
+        if !showing_notes
+            && show_overview
+            && let Some(session) = &state.session
+        {
             for (row_index, series_row) in session.series.chunks(2).enumerate() {
                 let mut row = div()
                     .w_full()
@@ -352,14 +339,16 @@ impl ImportWorkspace {
             content = content.child(error_text(error.clone(), colors));
         }
         if !showing_notes && let Some(session) = &state.session {
-            content = content.child(analysis_controls(
-                session,
-                state.favorites_only,
-                language,
-                colors,
-                cx,
-            ));
-            if matches!(section, MetricSection::Summary | MetricSection::Detail) {
+            if show_overview {
+                content = content.child(analysis_controls(
+                    session,
+                    state.favorites_only,
+                    language,
+                    colors,
+                    cx,
+                ));
+            }
+            if section == MetricSection::Summary {
                 content = content.child(accounting_panel(
                     session,
                     section,
@@ -369,7 +358,7 @@ impl ImportWorkspace {
                     cx,
                 ));
             }
-            if section_keys.is_empty() {
+            if section != MetricSection::Summary && section_keys.is_empty() {
                 content = content.child(studio::card(colors).flex_shrink_0().child(
                     studio::supporting(
                         language.text(if state.favorites_only {
@@ -392,7 +381,7 @@ impl ImportWorkspace {
                         cx,
                     ));
                 }
-            } else {
+            } else if section != MetricSection::Summary {
                 for row_keys in section_keys.chunks(CHARTS_PER_ROW) {
                     let mut row = div()
                         .w_full()
@@ -574,8 +563,12 @@ fn device_row(
     let controls = div()
         .flex()
         .items_center()
-        .gap(px(metrics::PANEL_GAP))
-        .child(label_swatch(label, color, colors).flex_1())
+        .gap(px(4.))
+        .child(
+            label_swatch(label, color, colors)
+                .max_w(px(220.))
+                .flex_shrink_0(),
+        )
         .child(div().w(px(180.)).flex_shrink_0().child(picker));
     let status = if !row.device.is_online() {
         Some((
@@ -874,6 +867,7 @@ fn comparison_heading(series: &[Series], language: Language, colors: &StudioColo
                 .w(px(COMPARISON_LABEL_WIDTH))
                 .flex_shrink_0()
                 .p(px(metrics::COMPACT_PADDING))
+                .text_center()
                 .child(studio::supporting(
                     language.text(TextKey::MemoryCompareName),
                     colors,
@@ -886,11 +880,15 @@ fn comparison_heading(series: &[Series], language: Language, colors: &StudioColo
                 .p(px(metrics::COMPACT_PADDING))
                 .border_l_1()
                 .border_color(colors.border)
-                .child(label_swatch(
-                    device_name(series),
-                    Some(series_color(index, colors)),
-                    colors,
-                ))
+                .child(
+                    label_swatch(
+                        device_name(series),
+                        Some(series_color(index, colors)),
+                        colors,
+                    )
+                    .w_full()
+                    .justify_center(),
+                )
         }))
 }
 
@@ -1468,6 +1466,7 @@ fn pss_share_table(
             .w(px(FIELD_WIDTH))
             .flex_shrink_0()
             .p_2()
+            .text_center()
             .child(language.text(TextKey::MemoryCompareReportMetric)),
     );
     for (index, series) in session.series.iter().enumerate() {
@@ -1484,7 +1483,7 @@ fn pss_share_table(
                     .flex_1()
                     .min_w_0()
                     .p_2()
-                    .text_right()
+                    .text_center()
                     .when(column > 0, |cell| {
                         cell.border_l_1().border_color(colors.border)
                     })
@@ -1505,6 +1504,8 @@ fn pss_share_table(
                         Some(series_color(index, colors)),
                         colors,
                     )
+                    .w_full()
+                    .justify_center()
                     .p_2(),
                 )
                 .child(subheading),
@@ -1789,14 +1790,58 @@ struct ChartPointer {
     anchor: Option<Duration>,
 }
 
+fn chart_plot_bounds(bounds: Bounds<Pixels>) -> Option<Bounds<Pixels>> {
+    let width = bounds.size.width - px(CHART_INSET_X * 2.);
+    let height = bounds.size.height - px(CHART_INSET_Y * 2.);
+    (width > px(0.) && height > px(0.)).then(|| {
+        Bounds::new(
+            point(
+                bounds.origin.x + px(CHART_INSET_X),
+                bounds.origin.y + px(CHART_INSET_Y),
+            ),
+            size(width, height),
+        )
+    })
+}
+
 fn pointer_at(state: &ChartPointer, position: Point<Pixels>, range: TimeRange) -> Option<Duration> {
-    let bounds = state.bounds?;
+    let bounds = chart_plot_bounds(state.bounds?)?;
     pointer_time(
         f32::from(position.x),
-        f32::from(bounds.origin.x + px(3.)),
-        f32::from(bounds.size.width - px(6.)),
+        f32::from(bounds.origin.x),
+        f32::from(bounds.size.width),
         range,
     )
+}
+
+fn chart_trace_path(
+    trace: &[(f32, Option<i128>)],
+    plot: Bounds<Pixels>,
+    scale: &SignedAxisScale,
+) -> (Option<Path<Pixels>>, Vec<Point<Pixels>>) {
+    let mut line = PathBuilder::stroke(px(1.5));
+    let mut isolated = Vec::new();
+    let mut previous = false;
+    for (index, (x, value)) in trace.iter().enumerate() {
+        let Some(value) = value else {
+            previous = false;
+            continue;
+        };
+        let location = point(
+            plot.origin.x + plot.size.width * *x,
+            plot.origin.y + plot.size.height * (1. - scale.fraction(*value)),
+        );
+        if previous {
+            line.line_to(location);
+        } else {
+            line.move_to(location);
+            if !trace.get(index + 1).is_some_and(|(_, next)| next.is_some()) {
+                isolated.push(location);
+            }
+        }
+        previous = true;
+    }
+    (line.build().ok(), isolated)
 }
 
 fn metric_card(
@@ -1850,7 +1895,7 @@ fn metric_card(
         + 10.;
     let y_labels = div()
         .w(px(gutter))
-        .h(px(104.))
+        .h(px(CHART_HEIGHT))
         .flex_shrink_0()
         .flex()
         .flex_col()
@@ -1858,7 +1903,7 @@ fn metric_card(
         .children(ticks.into_iter().map(|(_, label)| {
             div()
                 .w_full()
-                .h(px(16.))
+                .h(px(CHART_INSET_Y * 2.))
                 .flex()
                 .justify_end()
                 .items_center()
@@ -1900,12 +1945,12 @@ fn metric_card(
             prepaint_pointer.update(cx, |state, _| state.bounds = Some(bounds));
         },
         move |bounds, _, window, _| {
-            let width = bounds.size.width - px(6.);
-            let height = bounds.size.height - px(16.);
-            if width <= px(0.) || height <= px(0.) {
+            let Some(plot) = chart_plot_bounds(bounds) else {
                 return;
-            }
-            let origin = point(bounds.origin.x + px(3.), bounds.origin.y + px(8.));
+            };
+            let width = plot.size.width;
+            let height = plot.size.height;
+            let origin = plot.origin;
             if let Some((a, b)) = selection {
                 paint_rect(
                     point(origin.x + width * a, origin.y),
@@ -1940,34 +1985,17 @@ fn metric_card(
                 window,
             );
             for (color, trace) in &traces {
-                let mut line = PathBuilder::stroke(px(1.5));
-                let mut previous = false;
-                for (index, (x, value)) in trace.iter().enumerate() {
-                    let Some(value) = value else {
-                        previous = false;
-                        continue;
-                    };
-                    let location = point(
-                        origin.x + width * *x,
-                        origin.y + height * (1. - scale.fraction(*value)),
+                let (path, isolated) = chart_trace_path(trace, plot, &scale);
+                for location in isolated {
+                    paint_rect(
+                        point(location.x - px(2.), location.y - px(2.)),
+                        size(px(4.), px(4.)),
+                        px(2.),
+                        *color,
+                        window,
                     );
-                    if previous {
-                        line.line_to(location);
-                    } else {
-                        line.move_to(location);
-                        if !trace.get(index + 1).is_some_and(|(_, next)| next.is_some()) {
-                            paint_rect(
-                                point(location.x - px(2.), location.y - px(2.)),
-                                size(px(4.), px(4.)),
-                                px(2.),
-                                *color,
-                                window,
-                            );
-                        }
-                    }
-                    previous = true;
                 }
-                if let Ok(path) = line.build() {
+                if let Some(path) = path {
                     window.paint_path(path, *color);
                 }
             }
@@ -1987,7 +2015,7 @@ fn metric_card(
         .id(SharedString::from(format!("memory-compare-chart-{key:?}")))
         .flex_1()
         .min_w_0()
-        .h(px(104.))
+        .h(px(CHART_HEIGHT))
         .on_mouse_down(
             MouseButton::Left,
             cx.listener(move |this, event: &MouseDownEvent, _, cx| {
@@ -2083,21 +2111,27 @@ fn metric_card(
     .child(div().w_full().flex().child(y_labels).child(chart))
     .child(
         div()
-            .pl(px(gutter + 3.))
-            .pr(px(3.))
+            .pl(px(gutter + CHART_INSET_X))
+            .pr(px(CHART_INSET_X))
             .flex()
-            .justify_between()
             .children(
                 [start, start + end.saturating_sub(start) / 2, end]
                     .into_iter()
-                    .map(|time| {
-                        studio::supporting(
-                            language.format(
-                                TextKey::MemoryCompareAxisTime,
-                                &[("time", &elapsed_number(time))],
-                            ),
-                            colors,
-                        )
+                    .enumerate()
+                    .map(|(index, time)| {
+                        div()
+                            .flex_1()
+                            .min_w_0()
+                            .when(index == 0, |label| label.text_left())
+                            .when(index == 1, |label| label.text_center())
+                            .when(index == 2, |label| label.text_right())
+                            .child(studio::supporting(
+                                language.format(
+                                    TextKey::MemoryCompareAxisTime,
+                                    &[("time", &elapsed_number(time))],
+                                ),
+                                colors,
+                            ))
                     }),
             ),
     )
@@ -2175,6 +2209,41 @@ mod tests {
     use super::*;
 
     #[::core::prelude::v1::test]
+    fn comparison_action_buttons_reuse_the_memory_navigation_button_style() {
+        let source = include_str!("view.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap();
+        let actions = source
+            .split_once("let mut actions = div()")
+            .unwrap()
+            .1
+            .split_once("for (index, row) in state.devices")
+            .unwrap()
+            .0;
+        assert_eq!(actions.matches("toolbar_button(").count(), 4);
+        assert!(!actions.contains("studio::text_button("));
+        for callback in [
+            "this.memory_compare_refresh(cx)",
+            "this.memory_compare_start(cx)",
+            "this.memory_compare_stop(cx)",
+            "this.memory_compare_export_html(cx)",
+        ] {
+            assert!(actions.contains(callback));
+        }
+        let widgets = include_str!("../widgets.rs");
+        let style = widgets
+            .split_once("pub(super) fn toolbar_button(")
+            .unwrap()
+            .1
+            .split_once("pub(super) fn selector_button(")
+            .unwrap()
+            .0;
+        assert!(style.contains(".h(px(24.))"));
+        assert!(style.contains(".text_size(px(typography::SUPPORTING))"));
+    }
+
+    #[::core::prelude::v1::test]
     fn archive_summary_visibility_uses_the_resolved_metric_section() {
         let source = include_str!("view.rs")
             .split("#[cfg(test)]")
@@ -2186,6 +2255,119 @@ mod tests {
             .unwrap();
         assert!(section < archive);
         assert!(source[section..archive].contains("keys.iter().next().map_or(state.section"));
+    }
+
+    #[::core::prelude::v1::test]
+    fn summary_keeps_accounting_without_charts_and_detail_only_keeps_metric_cards() {
+        let source = include_str!("view.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap();
+        let workspace = source.split_once("fn comparison_notes(").unwrap().0;
+        assert!(workspace.contains("let show_overview = section != MetricSection::Detail"));
+        assert!(workspace.contains("!showing_notes && show_overview"));
+        let controls = workspace.split_once("if show_overview {").unwrap().1;
+        assert!(
+            controls.starts_with("\n                content = content.child(analysis_controls(")
+        );
+        let accounting = workspace
+            .split_once("if section == MetricSection::Summary {")
+            .unwrap()
+            .1;
+        assert!(
+            accounting.starts_with("\n                content = content.child(accounting_panel(")
+        );
+        let charts = workspace
+            .split_once("else if section != MetricSection::Summary {")
+            .unwrap()
+            .1;
+        assert!(charts.contains("section_keys.chunks(CHARTS_PER_ROW)"));
+        assert!(charts.contains("metric_card("));
+        assert!(
+            !workspace
+                .contains("matches!(section, MetricSection::Summary | MetricSection::Detail)")
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn chart_hit_testing_and_axis_labels_share_the_actual_plot_bounds() {
+        for width in [220., 600.] {
+            let bounds = Bounds::new(point(px(100.), px(200.)), size(px(width), px(CHART_HEIGHT)));
+            let plot = chart_plot_bounds(bounds).unwrap();
+            assert_eq!(plot.origin, point(px(103.), px(208.)));
+            assert_eq!(plot.size.height, px(88.));
+            let pointer = ChartPointer {
+                bounds: Some(bounds),
+                anchor: None,
+            };
+            for first in [0, 990] {
+                let range = TimeRange {
+                    start: Duration::from_secs(first),
+                    end: Duration::from_secs(first + 120),
+                };
+                for (fraction, time) in [(0., first), (0.5, first + 60), (1., first + 120)] {
+                    let at = point(plot.origin.x + plot.size.width * fraction, plot.origin.y);
+                    assert_eq!(
+                        pointer_at(&pointer, at, range),
+                        Some(Duration::from_secs(time))
+                    );
+                }
+                assert!(pointer_at(&pointer, bounds.origin, range).is_none());
+            }
+        }
+        assert!(
+            chart_plot_bounds(Bounds::new(
+                point(px(0.), px(0.)),
+                size(px(6.), px(CHART_HEIGHT))
+            ))
+            .is_none()
+        );
+        let source = include_str!("view.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap();
+        let labels = source
+            .split_once(".pl(px(gutter + CHART_INSET_X))")
+            .unwrap()
+            .1
+            .split_once("fn paint_rect(")
+            .unwrap()
+            .0;
+        assert!(labels.contains(".flex_1()"));
+        assert!(labels.contains(".when(index == 1, |label| label.text_center())"));
+        assert!(!labels.contains(".justify_between()"));
+    }
+
+    #[::core::prelude::v1::test]
+    fn chart_paths_keep_signed_values_and_never_bridge_a_missing_sample() {
+        let plot = Bounds::new(point(px(20.), px(30.)), size(px(100.), px(80.)));
+        let scale = SignedAxisScale::new(-1024, 1024, MetricUnit::Kib);
+        let trace = [
+            (0., Some(-1024)),
+            (0.2, Some(1024)),
+            (0.4, None),
+            (0.6, Some(1024)),
+            (0.8, Some(-1024)),
+            (0.9, None),
+            (1., Some(0)),
+        ];
+        let (path, isolated) = chart_trace_path(&trace, plot, &scale);
+        assert_eq!(isolated, [point(px(120.), px(70.))]);
+        let path = path.unwrap();
+        assert!(!path.vertices.is_empty());
+        for triangle in path.vertices.chunks_exact(3) {
+            assert!(
+                triangle.iter().all(|vertex| vertex.xy_position.x < px(50.))
+                    || triangle.iter().all(|vertex| vertex.xy_position.x > px(70.))
+            );
+        }
+        assert!(path.bounds.origin.y <= px(30.));
+        assert!(path.bounds.origin.y + path.bounds.size.height >= px(110.));
+        let (_, isolated) = chart_trace_path(&[(0.5, Some(0))], plot, &scale);
+        assert_eq!(isolated, [point(px(70.), px(70.))]);
+        let (path, isolated) = chart_trace_path(&[(0.5, None)], plot, &scale);
+        assert!(path.unwrap().vertices.is_empty());
+        assert!(isolated.is_empty());
     }
 
     #[::core::prelude::v1::test]
@@ -2204,7 +2386,7 @@ mod tests {
         assert!(actions.contains(".flex_wrap()"));
         assert!(actions.contains("for (index, row) in state.devices.iter().enumerate()"));
         assert!(actions.contains("actions = actions.child("));
-        assert!(actions.contains(".w(px(420.))"));
+        assert!(!actions.contains(".w(px(420.))"));
         assert!(actions.contains(".max_w_full()"));
         assert!(actions.contains(".flex_shrink_0()"));
         assert!(actions.contains(".when(index == 0, |device|"));
@@ -2232,6 +2414,9 @@ mod tests {
             .unwrap()
             .0;
         assert!(picker.contains(".w(px(180.)).flex_shrink_0().child(picker)"));
+        assert!(picker.contains(".gap(px(4.))"));
+        assert!(picker.contains(".max_w(px(220.))"));
+        assert!(!picker.contains("label_swatch(label, color, colors).flex_1()"));
         assert!(!picker.contains(".max_w(px(420.))"));
         assert!(picker.contains(".searchable(true)"));
         assert!(picker.contains(".cleanable(true)"));
@@ -2681,6 +2866,42 @@ mod tests {
         assert!(objects.contains("comparison_heading(&session.series, language, colors)"));
         assert!(objects.contains("metric_summary_rows(&session.series, key, session, language)"));
         assert!(!source.contains("fn metric_summary_lines("));
+    }
+
+    #[::core::prelude::v1::test]
+    fn table_headers_are_centered_without_changing_numeric_cell_alignment() {
+        let source = include_str!("view.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap();
+        let heading = source
+            .split_once("fn comparison_heading(")
+            .unwrap()
+            .1
+            .split_once("fn comparison_row(")
+            .unwrap()
+            .0;
+        assert!(heading.contains(".text_center()"));
+        assert!(heading.contains(".justify_center()"));
+        let row = source
+            .split_once("fn comparison_row(")
+            .unwrap()
+            .1
+            .split_once("fn comparison_table(")
+            .unwrap()
+            .0;
+        assert!(row.contains(".text_right()"));
+        let pss = source
+            .split_once("fn pss_share_table(")
+            .unwrap()
+            .1
+            .split_once("fn accounting_panel(")
+            .unwrap()
+            .0;
+        let (heading, rows) = pss.split_once("for (title, values)").unwrap();
+        assert_eq!(heading.matches(".text_center()").count(), 2);
+        assert!(heading.contains(".justify_center()"));
+        assert!(rows.contains(".text_right()"));
     }
 
     #[::core::prelude::v1::test]
