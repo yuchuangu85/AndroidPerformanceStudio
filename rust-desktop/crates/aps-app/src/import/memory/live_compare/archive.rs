@@ -559,7 +559,7 @@ pub(super) fn controls(
         panel =
             panel.child(crate::studio::supporting(error.clone(), colors).text_color(colors.error));
     }
-    if section != MetricSection::Detail
+    if section == MetricSection::Summary
         && let Some(loaded) = &archive.loaded
     {
         panel = panel.child(crate::studio::section_title(
@@ -707,14 +707,14 @@ mod tests {
     use super::*;
 
     #[::core::prelude::v1::test]
-    fn memory_detail_hides_only_the_verified_full_summary() {
+    fn memory_full_summary_is_visible_only_in_summary() {
         let source = include_str!("archive.rs")
             .split("#[cfg(test)]")
             .next()
             .unwrap();
         let controls = source.split_once("pub(super) fn controls(").unwrap().1;
         let (recording_controls, summary) = controls
-            .split_once("if section != MetricSection::Detail")
+            .split_once("if section == MetricSection::Summary")
             .unwrap();
         assert!(summary.starts_with("\n        && let Some(loaded) = &archive.loaded"));
         let (summary, recent) = summary
