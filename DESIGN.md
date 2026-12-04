@@ -1429,7 +1429,15 @@ client (GPUI's default is a null client), so any provider request failed with
   do not reserve a separate device-selection card in the scrollable content.
 - Refresh, Start comparison, Stop and Export HTML reuse the Memory navigation
   toolbar button component: 24px height and 11px supporting text, including its
-  disabled and accent states. Keep their existing enablement and callbacks.
+  disabled and accent states. Start uses the same comparison-specific eligibility
+  at the button, click handler and recording creation entry. Local imports,
+  exports, saved-diagnosis/heap reads and retest analysis must not block sampling.
+  Keep active diagnosis/device-capture conflicts, compare recording busy/writer,
+  active sampling, ADB availability and valid target checks. Recheck actual
+  diagnosis/capture conflicts after background recording preparation; retain the
+  stricter diagnosis-handoff gate only for diagnosis transitions. A disabled Start
+  exposes its reason in a localized tooltip, including failed ADB discovery even
+  when old selected labels are still visible.
 - Live UI peer tabs follow this nine-section order: Capture, Summary, Growth, Detail,
   Objects, SQL, Budget, AppInfo, Notes. Label Capture as "Capture & devices"
   / "采集与设备" and place it first; the default remains App Summary. Only Capture

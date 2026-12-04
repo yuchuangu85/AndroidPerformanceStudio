@@ -298,9 +298,25 @@ impl LiveCompareUi {
     }
 
     fn can_start(&self) -> bool {
-        self.targets_editable()
-            && self.archive.writer.is_none()
-            && !self.selected_targets().is_empty()
+        self.start_block_reason().is_none()
+    }
+
+    fn start_block_reason(&self) -> Option<TextKey> {
+        if self.running() {
+            Some(TextKey::MemoryCompareRunning)
+        } else if self.archive.busy || self.archive.writer.is_some() {
+            Some(TextKey::MemoryCompareStartRecordingBusy)
+        } else if self.executable.is_none() {
+            Some(if self.discovering {
+                TextKey::MemoryCompareRefreshing
+            } else {
+                TextKey::MemoryCompareStartAdbUnavailable
+            })
+        } else if self.selected_targets().is_empty() {
+            Some(TextKey::MemoryCompareChooseTargets)
+        } else {
+            None
+        }
     }
 
     fn selected_targets(&self) -> Vec<Target> {
@@ -343,6 +359,28 @@ impl LiveCompareUi {
 }
 
 impl ImportWorkspace {
+    fn memory_compare_can_start(&self) -> bool {
+        self.memory_compare.can_start() && self.memory_compare_start_conflict().is_none()
+    }
+
+    fn memory_compare_start_conflict(&self) -> Option<TextKey> {
+        // Local imports, exports and saved-diagnosis analysis do not own this
+        // workflow's ADB probes, cancellation token or recording writer.
+        if self.diagnosis_is_active() {
+            Some(TextKey::MemoryCompareStartDiagnosisActive)
+        } else if self.memory_capture.in_progress {
+            Some(TextKey::MemoryCompareStartCaptureActive)
+        } else {
+            None
+        }
+    }
+
+    fn memory_compare_start_block_reason(&self) -> Option<TextKey> {
+        self.memory_compare
+            .start_block_reason()
+            .or_else(|| self.memory_compare_start_conflict())
+    }
+
     pub(in crate::import::memory) fn memory_compare_status_text(&self) -> Option<String> {
         let session = self.memory_compare.session.as_ref()?;
         let state = self.language.text(if session.running() {
@@ -512,13 +550,10 @@ impl ImportWorkspace {
     }
 
     fn memory_compare_start(&mut self, cx: &mut Context<Self>) {
-        if self.diagnosis_is_active() {
+        if !self.memory_compare_can_start() {
             return;
         }
         let state = &self.memory_compare;
-        if !state.can_start() {
-            return;
-        }
         let Some(executable) = state.executable.clone() else {
             return;
         };
@@ -1066,7 +1101,7 @@ mod tests {
         assert!(series.record(observation));
     }
 
-    fn row(serial: &str, pid: u32, name: &str) -> DeviceRow {
+    pub(super) fn row(serial: &str, pid: u32, name: &str) -> DeviceRow {
         let device = parse_devices(&format!(
             "List of devices attached\n{serial} device model:Example\n"
         ))
@@ -1124,6 +1159,100 @@ mod tests {
         assert!(ui.can_start());
         ui.devices[0].selected = None;
         assert!(!ui.can_start());
+    }
+
+    fn selected_comparison_workspace() -> ImportWorkspace {
+        let mut workspace = ImportWorkspace::new(
+            aps_ui_foundation::Destination::Memory,
+            aps_ui_foundation::Language::English,
+        );
+        workspace.memory_compare.executable = Some("adb".into());
+        workspace.memory_compare.devices =
+            vec![row("first", 42, "com.same"), row("second", 42, "com.same")];
+        workspace
+    }
+
+    #[::core::prelude::v1::test]
+    fn comparison_start_is_independent_of_local_import_export_and_retest_work() {
+        for task in ["import", "export", "retest"] {
+            let mut workspace = selected_comparison_workspace();
+            match task {
+                "import" => workspace.busy = true,
+                "export" => workspace.export_busy = true,
+                "retest" => workspace.memory_diagnosis.retest.busy = true,
+                _ => unreachable!(),
+            }
+            assert_eq!(workspace.memory_compare.selected_targets().len(), 2);
+            assert!(!workspace.diagnosis_handoff_ready());
+            assert!(
+                workspace.memory_compare_can_start(),
+                "local {task} must not disable independent ADB observation"
+            );
+            assert!(workspace.memory_compare_start_block_reason().is_none());
+            workspace.memory_compare.archive.busy = true;
+            assert!(
+                workspace.memory_compare_start_conflict().is_none(),
+                "local {task} must not abort a prepared recording"
+            );
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn comparison_start_waits_for_capture_and_recording_operations() {
+        let mut workspace = selected_comparison_workspace();
+        assert!(workspace.memory_compare_can_start());
+        workspace.memory_capture.in_progress = true;
+        assert!(!workspace.memory_compare_can_start());
+        workspace.memory_capture.in_progress = false;
+        workspace.memory_compare.archive.busy = true;
+        assert!(!workspace.memory_compare_can_start());
+        workspace.memory_compare.archive.busy = false;
+        workspace.memory_compare.discovering = true;
+        assert!(workspace.memory_compare_can_start());
+    }
+
+    #[::core::prelude::v1::test]
+    fn comparison_start_reason_matches_eligibility_after_refresh_and_recording_changes() {
+        let mut workspace = selected_comparison_workspace();
+        workspace.memory_compare.discovery_error = Some("ADB server unavailable".into());
+        workspace.memory_compare.executable = None;
+        assert_eq!(workspace.memory_compare.selected_targets().len(), 2);
+        assert_eq!(
+            workspace.memory_compare_start_block_reason(),
+            Some(TextKey::MemoryCompareStartAdbUnavailable)
+        );
+        assert!(!workspace.memory_compare_can_start());
+        workspace.memory_compare.discovering = true;
+        assert_eq!(
+            workspace.memory_compare_start_block_reason(),
+            Some(TextKey::MemoryCompareRefreshing)
+        );
+        workspace.memory_compare.executable = Some("adb".into());
+        assert!(workspace.memory_compare_can_start());
+        assert!(workspace.memory_compare_start_block_reason().is_none());
+        workspace.memory_capture.in_progress = true;
+        assert_eq!(
+            workspace.memory_compare_start_block_reason(),
+            Some(TextKey::MemoryCompareStartCaptureActive)
+        );
+        assert!(!workspace.memory_compare_can_start());
+        workspace.memory_capture.in_progress = false;
+        workspace.memory_compare.archive.busy = true;
+        assert_eq!(
+            workspace.memory_compare_start_block_reason(),
+            Some(TextKey::MemoryCompareStartRecordingBusy)
+        );
+        assert!(!workspace.memory_compare_can_start());
+        workspace.memory_compare.archive.busy = false;
+        assert!(workspace.memory_compare_can_start());
+        for row in &mut workspace.memory_compare.devices {
+            row.selected = None;
+        }
+        assert_eq!(
+            workspace.memory_compare_start_block_reason(),
+            Some(TextKey::MemoryCompareChooseTargets)
+        );
+        assert!(!workspace.memory_compare_can_start());
     }
 
     #[::core::prelude::v1::test]

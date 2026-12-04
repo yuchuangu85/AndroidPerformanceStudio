@@ -163,9 +163,15 @@ impl ImportWorkspace {
                 toolbar_button(
                     "memory-compare-start",
                     language.text(TextKey::MemoryCompareStart),
-                    state.can_start() && self.diagnosis_handoff_ready(),
+                    self.memory_compare_can_start(),
                     true,
                     colors,
+                )
+                .tooltip(
+                    language.text(
+                        self.memory_compare_start_block_reason()
+                            .unwrap_or(TextKey::MemoryCompareStart),
+                    ),
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.memory_compare_start(cx))),
             )
@@ -2631,6 +2637,16 @@ mod tests {
             .0;
         assert_eq!(actions.matches("toolbar_button(").count(), 4);
         assert!(!actions.contains("studio::text_button("));
+        let start = actions
+            .split_once("\"memory-compare-start\"")
+            .unwrap()
+            .1
+            .split_once("\"memory-compare-stop\"")
+            .unwrap()
+            .0;
+        assert!(start.contains("self.memory_compare_can_start()"));
+        assert!(start.contains("self.memory_compare_start_block_reason()"));
+        assert!(!start.contains("diagnosis_handoff_ready"));
         for callback in [
             "this.memory_compare_refresh(cx)",
             "this.memory_compare_start(cx)",

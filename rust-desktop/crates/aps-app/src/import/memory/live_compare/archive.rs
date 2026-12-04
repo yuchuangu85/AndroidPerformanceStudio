@@ -114,7 +114,7 @@ impl ImportWorkspace {
         targets: Vec<Target>,
         cx: &mut Context<Self>,
     ) {
-        if self.memory_compare.archive.busy || !self.diagnosis_handoff_ready() {
+        if !self.memory_compare_can_start() {
             return;
         }
         if targets.is_empty() || targets.len() > record::MAX_TARGETS {
@@ -177,8 +177,9 @@ impl ImportWorkspace {
                 this.memory_compare.archive.busy = false;
                 match result {
                     Ok((writer, app_infos)) => {
-                        if !this.diagnosis_handoff_ready() {
-                            this.memory_compare.archive.error = Some("Another memory operation started before recording was ready; refresh saved recordings to inspect the empty interrupted prefix.".into());
+                        if let Some(reason) = this.memory_compare_start_conflict() {
+                            this.memory_compare.archive.error =
+                                Some(this.language.text(reason).into());
                             cx.notify();
                             return;
                         }
@@ -760,6 +761,59 @@ pub(super) fn full_summary(
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[::core::prelude::v1::test]
+    fn recording_start_and_preparation_use_comparison_gates_without_weakening_handoff() {
+        let source = include_str!("archive.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap();
+        let create = source
+            .split_once("pub(super) fn memory_compare_create_recording(")
+            .unwrap()
+            .1
+            .split_once("pub(super) fn memory_compare_finish_recording(")
+            .unwrap()
+            .0;
+        assert!(create.contains("if !self.memory_compare_can_start()"));
+        assert!(create.contains("this.memory_compare_start_conflict()"));
+        assert!(!create.contains("diagnosis_handoff_ready"));
+        let handoff = source
+            .split_once("pub(super) fn memory_compare_handoff(")
+            .unwrap()
+            .1
+            .split_once("pub(super) fn memory_compare_export_evidence(")
+            .unwrap()
+            .0;
+        assert_eq!(
+            handoff.matches("!self.diagnosis_handoff_ready()").count(),
+            2
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn an_unfinished_writer_blocks_restart_until_released() {
+        let temp = aps_platform::TempWorkspace::create(&std::env::temp_dir()).unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let mut workspace = ImportWorkspace::new(
+            aps_ui_foundation::Destination::Memory,
+            aps_ui_foundation::Language::English,
+        );
+        workspace.memory_compare.executable = Some("adb".into());
+        workspace.memory_compare.devices = vec![
+            super::super::tests::row("first", 42, "com.same"),
+            super::super::tests::row("second", 42, "com.same"),
+        ];
+        assert!(workspace.memory_compare_can_start());
+        workspace.memory_compare.archive.writer = Some(setup(&root));
+        assert!(!workspace.memory_compare_can_start());
+        assert_eq!(
+            workspace.memory_compare_start_block_reason(),
+            Some(TextKey::MemoryCompareStartRecordingBusy)
+        );
+        workspace.memory_compare.archive.writer = None;
+        assert!(workspace.memory_compare_can_start());
+    }
 
     #[::core::prelude::v1::test]
     fn memory_full_summary_is_visible_only_in_summary() {
