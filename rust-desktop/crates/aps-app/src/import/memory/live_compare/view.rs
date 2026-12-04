@@ -102,6 +102,7 @@ impl ImportWorkspace {
         colors: &StudioColors,
         cx: &mut Context<Self>,
     ) -> AnyElement {
+        let archive_controls = super::archive::controls(self, window, colors, cx);
         let language = self.language;
         let state = &self.memory_compare;
         let running = state.running();
@@ -126,7 +127,7 @@ impl ImportWorkspace {
                 studio::text_button(
                     "memory-compare-start",
                     language.text(TextKey::MemoryCompareStart),
-                    state.can_start() && !self.diagnosis_is_active(),
+                    state.can_start() && self.diagnosis_handoff_ready(),
                     true,
                     colors,
                 )
@@ -165,6 +166,7 @@ impl ImportWorkspace {
             .flex()
             .flex_col()
             .gap(px(metrics::CARD_GAP))
+            .child(archive_controls)
             .children(
                 [
                     TextKey::MemoryCompareObservationNote,
@@ -287,6 +289,24 @@ impl ImportWorkspace {
                 content = content.child(series_card(
                     session.id, elapsed, index, series, &controls, language, colors, cx,
                 ));
+                let id = session.id;
+                content = content.child(
+                    studio::compact_text_button(
+                        ("memory-live-diagnosis", index),
+                        language.text(TextKey::MemoryCompareEnterDiagnosis),
+                        !state.archive.busy
+                            && series.identity.is_some()
+                            && !series.ended
+                            && self.diagnosis_handoff_ready(),
+                        false,
+                        colors,
+                    )
+                    .on_click(cx.listener(move |this, _, _, cx| {
+                        if current_session(this, id) {
+                            this.memory_compare_handoff(index, None, cx);
+                        }
+                    })),
+                );
             }
         }
         let tabs = div()
@@ -330,8 +350,14 @@ impl ImportWorkspace {
                 cx,
             ));
             if matches!(section, MetricSection::Summary | MetricSection::Detail) {
-                content =
-                    content.child(accounting_panel(&session.series, section, language, colors));
+                content = content.child(accounting_panel(
+                    session,
+                    section,
+                    !state.archive.busy,
+                    language,
+                    colors,
+                    cx,
+                ));
             }
             if section_keys.is_empty() {
                 content = content.child(studio::card(colors).flex_shrink_0().child(
@@ -1167,11 +1193,14 @@ fn pair_lines(
 }
 
 fn accounting_panel(
-    series: &[Series],
+    session: &Session,
     section: MetricSection,
+    ready: bool,
     language: Language,
     colors: &StudioColors,
+    cx: &mut Context<ImportWorkspace>,
 ) -> Div {
+    let series = &session.series;
     let mut panel = studio::card(colors)
         .flex_shrink_0()
         .child(studio::section_title(
@@ -1242,6 +1271,8 @@ fn accounting_panel(
             ));
         }
         for row in growth {
+            let metric = row.key.clone();
+            let id = session.id;
             device = device.child(studio::supporting(
                 format!(
                     "{}: {}",
@@ -1250,10 +1281,96 @@ fn accounting_panel(
                 ),
                 colors,
             ));
+            device = device.child(
+                studio::compact_text_button(
+                    SharedString::from(format!("memory-live-diagnose-{index}-{:?}", metric)),
+                    language.text(TextKey::MemoryCompareEnterDiagnosis),
+                    ready && !series.ended && series.identity.is_some(),
+                    false,
+                    colors,
+                )
+                .on_click(cx.listener(move |this, _, _, cx| {
+                    if current_session(this, id) {
+                        this.memory_compare_handoff(index, Some(metric.clone()), cx);
+                    }
+                })),
+            );
+            device = device.child(followup_actions(
+                &row.key.category,
+                index,
+                language,
+                colors,
+                cx,
+            ));
         }
         panel = panel.child(device);
     }
     panel
+}
+
+fn followup_actions(
+    category: &str,
+    target: usize,
+    language: Language,
+    colors: &StudioColors,
+    cx: &mut Context<ImportWorkspace>,
+) -> Div {
+    use super::handoff::Followup;
+    let routes = [
+        (Followup::JavaDiff, TextKey::MemoryCompareJavaDiff),
+        (
+            Followup::JavaDominators,
+            TextKey::MemoryCompareJavaDominators,
+        ),
+        (
+            Followup::JavaReferences,
+            TextKey::MemoryCompareJavaReferences,
+        ),
+        (
+            Followup::NativeAllocations,
+            TextKey::MemoryCompareNativeAllocations,
+        ),
+        (
+            Followup::NativeCallTree,
+            TextKey::MemoryCompareNativeCallTree,
+        ),
+        (
+            Followup::GraphicsBitmap,
+            TextKey::MemoryCompareGraphicsBitmap,
+        ),
+        (
+            Followup::GraphicsLifecycle,
+            TextKey::MemoryCompareGraphicsLifecycle,
+        ),
+    ];
+    let mut row = div().flex().flex_wrap().gap_2();
+    for (index, (route, label)) in routes.into_iter().enumerate() {
+        let relevant = match route {
+            Followup::JavaDiff | Followup::JavaDominators | Followup::JavaReferences => {
+                matches!(category, "Java Heap" | "Dalvik Heap")
+            }
+            Followup::NativeAllocations | Followup::NativeCallTree => category == "Native Heap",
+            Followup::GraphicsBitmap | Followup::GraphicsLifecycle => {
+                matches!(category, "Graphics" | "EGL mtrack" | "GL mtrack")
+            }
+        };
+        if !relevant {
+            continue;
+        }
+        row = row.child(
+            studio::compact_text_button(
+                SharedString::from(format!("memory-live-followup-{category}-{target}-{index}")),
+                language.text(label),
+                true,
+                false,
+                colors,
+            )
+            .on_click(
+                cx.listener(move |this, _, _, cx| this.memory_compare_followup(target, route, cx)),
+            ),
+        );
+    }
+    row
 }
 
 fn favorite_button(

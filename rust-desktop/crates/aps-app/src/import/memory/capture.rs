@@ -12,6 +12,7 @@ pub(in crate::import) struct MemoryCaptureUi {
     serial: Option<String>,
     pid: Option<u32>,
     target: Option<HeapCaptureTarget>,
+    diagnosis_handoff: bool,
     pub(in crate::import) in_progress: bool,
 }
 
@@ -19,7 +20,26 @@ impl MemoryCaptureUi {
     pub(in crate::import::memory) fn target(&self) -> Option<&HeapCaptureTarget> {
         self.target.as_ref()
     }
+
+    /// Explicit handoff target. The diagnosis opener must still verify the
+    /// process descriptor and frozen boot/start identity before acquisition.
+    pub(in crate::import::memory) fn bind_diagnosis_target(&mut self, target: HeapCaptureTarget) {
+        self.serial = Some(target.serial.clone());
+        self.pid = Some(target.pid);
+        self.target = Some(target);
+        self.diagnosis_handoff = true;
+    }
+
+    pub(in crate::import::memory) fn release_diagnosis_target(&mut self) {
+        if self.diagnosis_handoff {
+            self.diagnosis_handoff = false;
+            self.serial = None;
+            self.pid = None;
+            self.target = None;
+        }
+    }
     fn select(&mut self, serial: Option<String>, pid: Option<u32>) -> bool {
+        self.diagnosis_handoff = false;
         if self.serial == serial && self.pid == pid {
             return false;
         }
@@ -34,6 +54,12 @@ impl MemoryCaptureUi {
         devices: &[AdbDevice],
         processes: &[AndroidApplicationProcess],
     ) -> bool {
+        // Live targets are chosen independently of the title-bar selector.
+        // Unrelated global list refreshes cannot rebind that explicit handoff;
+        // its DiagnosisProbe remains the authority on liveness and identity.
+        if self.diagnosis_handoff {
+            return false;
+        }
         let next = self
             .serial
             .as_ref()
@@ -441,6 +467,27 @@ impl ImportWorkspace {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[::core::prelude::v1::test]
+    fn diagnosis_handoff_is_not_rebound_by_unrelated_global_lists() {
+        let mut ui = MemoryCaptureUi::default();
+        let target = HeapCaptureTarget {
+            serial: "independent-device".into(),
+            pid: 77,
+            process_name: "com.handoff".into(),
+            package_name: "com.handoff".into(),
+        };
+        ui.bind_diagnosis_target(target.clone());
+        assert!(!ui.apply_lists(&devices(), &processes()));
+        assert_eq!(ui.target(), Some(&target));
+        ui.release_diagnosis_target();
+        assert!(ui.target().is_none());
+        ui.bind_diagnosis_target(target);
+        assert!(ui.select(Some("serial".into()), Some(42)));
+        assert!(ui.apply_lists(&devices(), &processes()));
+        assert_eq!(ui.target().unwrap().process_name, "example.app:worker");
+        assert!(!ui.diagnosis_handoff);
+    }
 
     #[::core::prelude::v1::test]
     fn captured_memory_history_survives_scratch_cleanup_and_is_deduplicated() {

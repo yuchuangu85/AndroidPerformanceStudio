@@ -63,13 +63,27 @@ pub fn summary(run: &DiagnosisSession) -> Result<Value, String> {
         json!({"sha256":heap.sha256,"stage":heap.stage,"startMs":heap.start_ms,"endMs":heap.end_ms,
             "installedBuildObserved":heap.build_verified, "observation":observation})
     }).collect::<Vec<_>>();
-    envelope(
-        "summary",
-        json!({
-            "state":run.state,"endedMs":run.ended_ms,"samplingIntervalMs":run.sample_interval_ms,
-            "installedBuildObserved":run.build.is_some(),"stages":stages,"heaps":heaps
-        }),
-    )
+    let mut observed = json!({
+        "state":run.state,"endedMs":run.ended_ms,"samplingIntervalMs":run.sample_interval_ms,
+        "installedBuildObserved":run.build.is_some(),"stages":stages,"heaps":heaps
+    });
+    if let Some(origin) = &run.origin {
+        let metric_digest = origin
+            .metric
+            .as_ref()
+            .map(|metric| {
+                let bytes = serde_json::to_vec(metric).map_err(|error| error.to_string())?;
+                Ok::<_, String>(SourceDigest::hash_reader(bytes.as_slice(), 4096)?.to_hex())
+            })
+            .transpose()?;
+        observed["liveOrigin"] = json!({
+                "recordingDigest":origin.recording_digest,"targetIndex":origin.target_index,
+                "sourceStartMs":origin.source_start_ms,"sourceEndMs":origin.source_end_ms,
+            "metricDigest":metric_digest,
+                "baselineImported":false
+        });
+    }
+    envelope("summary", observed)
 }
 
 pub fn comparison(report: &DiagnosisComparison) -> Result<Value, String> {

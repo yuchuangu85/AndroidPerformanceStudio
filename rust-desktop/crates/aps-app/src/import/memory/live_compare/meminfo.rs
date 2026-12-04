@@ -11,28 +11,10 @@ pub(in crate::import::memory) struct MeminfoSample {
     pub raw: String,
 }
 
-#[derive(Debug, Clone, PartialEq, Eq, PartialOrd, Ord)]
-pub(in crate::import::memory) struct MetricKey {
-    pub section: MetricSection,
-    pub category: String,
-    pub measure: String,
-    pub unit: MetricUnit,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(in crate::import::memory) enum MetricSection {
-    Summary,
-    Detail,
-    Objects,
-    Sql,
-    Budget,
-}
-
-#[derive(Debug, Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
-pub(in crate::import::memory) enum MetricUnit {
-    Kib,
-    Count,
-}
+// The desktop parser and durable/automation readers share one metric identity.
+pub(in crate::import::memory) use aps_memory::live_recording::{
+    MetricKey, MetricSection, MetricUnit,
+};
 
 use MetricSection::{Budget, Detail, Objects, Sql, Summary};
 use MetricUnit::{Count, Kib};

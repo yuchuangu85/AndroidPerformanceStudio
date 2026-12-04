@@ -4,6 +4,7 @@ use aps_platform::CancellationToken;
 use std::path::PathBuf;
 
 const USAGE: &str = "  aps memory summary|verify|usage-summary --root DIR --run ID [--out FILE]
+  aps memory live-summary|live-verify --root DIR --run ID [--out FILE]
   aps memory compare|usage-compare --root DIR --before ID --after ID [--before ID ...] [--after ID ...] [--out FILE]
   aps memory shark-summary --report FILE [--out FILE]
   aps memory history-verify --report FILE [--out FILE]
@@ -28,10 +29,14 @@ pub(super) fn run(mut args: impl Iterator<Item = String>) -> Result<i32, String>
             .filter(|v| !v.is_empty() && !v.starts_with("--"))
             .ok_or_else(usage)?;
         let slot = match (mode.as_str(), flag.as_str()) {
-            ("summary" | "verify" | "compare" | "usage-summary" | "usage-compare", "--root") => {
-                &mut root
+            (
+                "summary" | "verify" | "compare" | "usage-summary" | "usage-compare"
+                | "live-summary" | "live-verify",
+                "--root",
+            ) => &mut root,
+            ("summary" | "verify" | "usage-summary" | "live-summary" | "live-verify", "--run") => {
+                &mut run
             }
-            ("summary" | "verify" | "usage-summary", "--run") => &mut run,
             ("compare" | "usage-compare", "--before") if before.len() < 32 => {
                 before.push(value);
                 continue;
@@ -53,6 +58,13 @@ pub(super) fn run(mut args: impl Iterator<Item = String>) -> Result<i32, String>
         super::output::available_destination(path)?;
     }
     let payload = match mode.as_str() {
+        "live-summary" | "live-verify" => {
+            let root = PathBuf::from(root.ok_or_else(usage)?);
+            let recording = aps_memory::live_recording::load(&root, &run.ok_or_else(usage)?)?;
+            // Both commands verify every committed chunk before projecting the
+            // same bounded evidence. Neither resumes a recording or reads ADB.
+            aps_memory::live_recording::evidence(&recording)
+        }
         "summary" | "verify" | "usage-summary" => {
             let root = PathBuf::from(root.ok_or_else(usage)?);
             let receipt = DiagnosisSession::load(&root, &run.ok_or_else(usage)?)?;

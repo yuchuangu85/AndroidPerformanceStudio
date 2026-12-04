@@ -20,6 +20,7 @@ pub mod comprehensive;
 pub mod diagnosis;
 pub mod history;
 pub mod live_agent;
+pub mod live_recording;
 pub mod model;
 pub mod presenter;
 mod regex_lite;

@@ -1,7 +1,9 @@
 //! One bounded, independent ADB sampling loop per selected Android device.
 mod analysis;
+mod archive;
 mod axis;
 mod favorites;
+mod handoff;
 pub(super) mod meminfo;
 mod report;
 mod view;
@@ -39,6 +41,7 @@ pub(in crate::import) struct LiveCompareUi {
     favorites_only: bool,
     favorites_error: Option<String>,
     favorites_loaded: bool,
+    archive: archive::ArchiveUi,
 }
 
 impl Default for LiveCompareUi {
@@ -56,6 +59,7 @@ impl Default for LiveCompareUi {
             favorites_only: false,
             favorites_error: None,
             favorites_loaded: false,
+            archive: archive::ArchiveUi::default(),
         }
     }
 }
@@ -286,11 +290,13 @@ impl LiveCompareUi {
     }
 
     fn targets_editable(&self) -> bool {
-        !self.running() && self.executable.is_some()
+        !self.running() && !self.archive.busy && self.executable.is_some()
     }
 
     fn can_start(&self) -> bool {
-        self.targets_editable() && !self.selected_targets().is_empty()
+        self.targets_editable()
+            && self.archive.writer.is_none()
+            && !self.selected_targets().is_empty()
     }
 
     fn selected_targets(&self) -> Vec<Target> {
@@ -482,7 +488,7 @@ impl ImportWorkspace {
         if self.diagnosis_is_active() {
             return;
         }
-        let state = &mut self.memory_compare;
+        let state = &self.memory_compare;
         if !state.can_start() {
             return;
         }
@@ -490,7 +496,17 @@ impl ImportWorkspace {
             return;
         };
         let targets = state.selected_targets();
+        self.memory_compare_create_recording(executable, targets, cx);
+    }
 
+    fn memory_compare_begin(
+        &mut self,
+        executable: PathBuf,
+        targets: Vec<Target>,
+        recording: archive::RecordingHandle,
+        cx: &mut Context<Self>,
+    ) {
+        let state = &mut self.memory_compare;
         let id = state.next_session;
         state.next_session = id.wrapping_add(1);
         let started = Instant::now();
@@ -508,31 +524,56 @@ impl ImportWorkspace {
         for (index, target) in targets.into_iter().enumerate() {
             let executable = executable.clone();
             let cancel = cancel.clone();
+            let recording = recording.clone();
             cx.spawn(async move |this, cx| {
                 let mut probe = None;
                 while !cancel.is_cancelled() {
                     let begun = Instant::now();
-                    let (next_probe, observation) =
-                        cx.background_executor()
-                            .spawn({
-                                let target = target.clone();
-                                let executable = executable.clone();
-                                let cancel = cancel.clone();
-                                async move {
-                                    observe_target(&executable, &target, probe, started, &cancel)
-                                }
-                            })
-                            .await;
+                    let (next_probe, observation, persisted) = cx
+                        .background_executor()
+                        .spawn({
+                            let target = target.clone();
+                            let executable = executable.clone();
+                            let cancel = cancel.clone();
+                            let recording = recording.clone();
+                            async move {
+                                let (probe, observation) =
+                                    observe_target(&executable, &target, probe, started, &cancel);
+                                let persisted = archive::append_observation(
+                                    &recording,
+                                    index,
+                                    &observation,
+                                    &cancel,
+                                );
+                                (probe, observation, persisted)
+                            }
+                        })
+                        .await;
                     probe = next_probe;
                     let ended = observation.outcome.is_err();
                     let accepted = this
                         .update(cx, |this, cx| {
+                            if let Err(error) = persisted {
+                                if this
+                                    .memory_compare
+                                    .session
+                                    .as_ref()
+                                    .is_some_and(|session| session.id == id && session.running())
+                                {
+                                    this.memory_compare.archive.error = Some(error);
+                                    this.memory_compare_finish_recording(false, None, cx);
+                                }
+                                return false;
+                            }
                             let accepted = this
                                 .memory_compare
                                 .session
                                 .as_mut()
                                 .is_some_and(|session| session.record(id, index, observation));
                             if accepted {
+                                if !this.memory_compare.running() {
+                                    this.memory_compare_finish_recording(true, None, cx);
+                                }
                                 cx.notify();
                             }
                             accepted
@@ -555,10 +596,7 @@ impl ImportWorkspace {
     }
 
     fn memory_compare_stop(&mut self, cx: &mut Context<Self>) {
-        if let Some(session) = &mut self.memory_compare.session {
-            session.stop();
-            cx.notify();
-        }
+        self.memory_compare_finish_recording(true, None, cx);
     }
 
     fn memory_compare_export_ready(&self) -> bool {

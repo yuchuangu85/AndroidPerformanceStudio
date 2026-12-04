@@ -5,11 +5,16 @@ use std::path::PathBuf;
 const USAGE: &str = "usage: aps-mcp --hprof <B> --worker <aps-memory-worker> [--baseline-hprof <A>]
        aps-mcp --diagnosis-root <DIR> --run <ID>
        aps-mcp --diagnosis-root <DIR> --before <ID>... --after <ID>...
+       aps-mcp --live-root <DIR> --run <ID>
        aps-mcp --shark-report <FILE>";
 
 pub(super) enum Mode {
     Hprof(Options),
     Diagnosis {
+        root: PathBuf,
+        run: String,
+    },
+    LiveRecording {
         root: PathBuf,
         run: String,
     },
@@ -62,6 +67,25 @@ fn parse_mode(arguments: &[OsString]) -> Result<Mode, String> {
         && flag == "--shark-report"
     {
         return Ok(Mode::Shark(PathBuf::from(file)));
+    }
+    if pairs.iter().any(|[flag, _]| flag == "--live-root") {
+        let (mut root, mut run) = (None, None);
+        for [flag, value] in pairs {
+            if value.is_empty() || value.to_str().is_some_and(|v| v.starts_with("--")) {
+                return Err(USAGE.into());
+            }
+            match flag.to_str() {
+                Some("--live-root") if root.is_none() => root = Some(PathBuf::from(value)),
+                Some("--run") if run.is_none() => {
+                    run = Some(value.to_str().ok_or(USAGE)?.to_owned());
+                }
+                _ => return Err(USAGE.into()),
+            }
+        }
+        return Ok(Mode::LiveRecording {
+            root: root.ok_or(USAGE)?,
+            run: run.ok_or(USAGE)?,
+        });
     }
     let (mut root, mut run) = (None, None);
     let (mut before, mut after) = (Vec::new(), Vec::new());
@@ -214,6 +238,56 @@ mod tests {
             ],
         ] {
             assert!(options(&arguments).is_err());
+        }
+    }
+
+    #[test]
+    fn live_recording_startup_binds_exactly_one_root_and_run() {
+        let mode =
+            |values: &[&str]| parse_mode(&values.iter().map(OsString::from).collect::<Vec<_>>());
+        assert!(matches!(
+            mode(&["--run", "recording", "--live-root", "/archive"]),
+            Ok(Mode::LiveRecording { root, run }) if root == std::path::Path::new("/archive") && run == "recording"
+        ));
+        for values in [
+            vec!["--live-root", "/archive"],
+            vec![
+                "--live-root",
+                "/archive",
+                "--run",
+                "recording",
+                "--run",
+                "other",
+            ],
+            vec![
+                "--live-root",
+                "/archive",
+                "--run",
+                "recording",
+                "--diagnosis-root",
+                "/other",
+            ],
+            vec![
+                "--live-root",
+                "/archive",
+                "--run",
+                "recording",
+                "--hprof",
+                "heap.hprof",
+            ],
+            vec!["--live-root", "/archive", "--before", "a", "--after", "b"],
+            vec!["--live-root", "", "--run", "recording"],
+            vec!["--live-root", "/archive", "--run", "--worker"],
+            vec![
+                "--live-root",
+                "/archive",
+                "--run",
+                "recording",
+                "--unknown",
+                "value",
+            ],
+        ] {
+            assert!(mode(&values).is_err(), "{values:?}");
         }
     }
 }

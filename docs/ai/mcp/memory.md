@@ -2,7 +2,7 @@
 
 [返回 MCP 总览](README.md)
 
-本页记录 5 个既有 HPROF 工具和独立的离线诊断／Shark 模式，依据为
+本页记录 5 个既有 HPROF 工具和独立的离线诊断／Shark／实时监控记录模式，依据为
 [Server](../../../rust-desktop/crates/aps-memory/src/mcp/main.rs)、
 [worker](../../../rust-desktop/crates/aps-memory/src/worker.rs) 和
 [共享类级比较](../../../rust-desktop/crates/aps-memory/src/comparison.rs)；
@@ -91,6 +91,38 @@ printf '%s\n' \
 ```
 
 新工具只接受空对象或省略 `arguments`；传入路径、会话 ID、`null` 或其他参数返回 `-32602`。输入每行最多 1 MiB。成功结果在 `structuredContent` 返回与 [CLI](../cli/memory.md) 同一套 JSON/证据 ID；数据在启动时冻结，输入或选择变更后须重启服务。无运行场景、设备、网络、模型或文件写入工具。桌面 AI 直接接收同一投影，不启动这组 MCP 工具，也不改变下文的 HPROF 预取。
+
+## 实时监控记录模式（P2）
+
+```sh
+aps-mcp --live-root /absolute/path/to/memory-live-recordings --run RECORDING_ID
+```
+
+该模式无需 HPROF worker，与 `--hprof`、`--diagnosis-root`、`--shark-report`
+及比较参数互斥，只列出两个工具：
+
+- `memory_live_summary`：返回启动时已验证记录的有界全程摘要及覆盖／省略信息。
+- `memory_live_verify`：返回同一份冻结证据；启动时已校验清单和全部已提交分块的
+  大小、SHA-256、进程身份及时间顺序，并不在每次调用时重新读取或恢复录制。
+
+```sh
+printf '%s\n' \
+  '{"jsonrpc":"2.0","id":1,"method":"tools/list"}' \
+  '{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"memory_live_summary","arguments":{}}}' \
+  | aps-mcp --live-root "$LIVE_ROOT" --run "$RECORDING_ID"
+```
+
+工具只接受 `{}` 或省略 `arguments`；路径、记录 ID、`null` 和其他输入被拒绝，
+不能通过工具切换档案。返回值和 `aps memory live-summary|live-verify` 及桌面共用
+同一证据投影／`evidenceId`。不返回原始 meminfo、序列号、包名、场景文本或本地路径。
+记录中的分块被篡改、缺失或顺序不合法会拒绝启动；启动后文件变化不改变冻结结果，
+需要重新启动才能观察新证据。
+
+单记录最多 24 小时／256 MiB／100,000 次尝试，分块最多 4 MiB／16 次尝试；
+证据投影最多保留 256 组标准指标，其余显式计入省略。
+实时监控的长期分块预算与界面滚动窗口分开；重开不恢复设备采样，未结束记录
+标明中断和已提交前缀。原有场景诊断十分钟限制保持不变。实时记录摘要不是
+`usage`／`compare_runs` 的正式复测输入，不给出优化或泄漏结论。
 
 ## 公共输出格式
 

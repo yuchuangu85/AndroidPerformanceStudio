@@ -15,6 +15,22 @@ struct Tool {
 impl FrozenEvidence {
     pub(super) fn open(mode: Mode, cancel: &CancellationToken) -> Result<Self, String> {
         let tools = match mode {
+            Mode::LiveRecording { root, run } => {
+                let recording = aps_memory::live_recording::load(&root, &run)?;
+                let payload = aps_memory::live_recording::evidence(&recording)?;
+                vec![
+                    Tool {
+                        name: "memory_live_summary",
+                        description: "Frozen bounded summary of the live recording verified at startup; not an optimization verdict.",
+                        payload: payload.clone(),
+                    },
+                    Tool {
+                        name: "memory_live_verify",
+                        description: "The same frozen evidence after all committed recording chunks were digest-verified at startup.",
+                        payload,
+                    },
+                ]
+            }
             Mode::Diagnosis { root, run } => {
                 let run = DiagnosisSession::load(&root, &run)?;
                 vec![

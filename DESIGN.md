@@ -1483,6 +1483,32 @@ client (GPUI's default is a null client), so any provider request failed with
   121-point history. Validate analysis with missing/zero/negative/gap fixtures,
   interaction hit tests, report snapshots and separate native/device acceptance.
 
+#### Live Memory Recording and Diagnosis P2 (2026-12-04)
+
+- This increment supersedes only P1's no-long-term-recording boundary. Keep its
+  120-second / 121-point chart projection, baseline semantics and interaction
+  controls; write verified observations to independently budgeted immutable
+  chunks off the UI thread with backpressure, not an unbounded queue or heap.
+- Recording status, save/verification failures, budget termination and committed
+  prefix recovery are visible. Stop commits the last chunk. Direct application
+  exit can lose up to 15 pending attempts; reopening is read-only and never
+  resumes devices. Full-session summaries are streamed from verified chunks.
+- Scenario text belongs beside recording controls. Freeze-and-diagnose first
+  finalizes and verifies the parent archive, then rechecks the chosen process
+  instance and starts the existing diagnosis with a fresh Baseline@0. Store an
+  explicit immutable origin; do not reclassify old samples as the new baseline.
+- Place specialist routes beside relevant positive-growth categories. A route
+  cannot borrow an unrelated diagnosis's heap or trace. Missing matched evidence
+  leads to the established import/capture entry with an explicit prerequisite,
+  never automatic collection or guessed object/trace associations.
+- Java comparison uses the latest verified baseline and cooldown heaps in that
+  diagnosis, cooldown minus baseline, never tab-open order. Heap ownership is a
+  verified archive-path/digest association independent of APK/source bindings;
+  investigating a heap without build evidence must not authorize source jumps.
+- Keep existing usage/compare_runs and diagnosis budgets. Desktop JSON, CLI and
+  MCP share a bounded minimized projection with the same content-bound evidence
+  ID and explicit omissions; raw archives remain sensitive local evidence.
+
 ### Trace Capture Configuration (2026-11-23)
 
 - Preserve SystemOverview and the existing presets, explicit Start/Stop and

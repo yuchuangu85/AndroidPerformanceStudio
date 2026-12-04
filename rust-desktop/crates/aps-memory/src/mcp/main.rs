@@ -1,4 +1,5 @@
-//! Read-only stdio MCP for host-selected HPROFs, diagnosis receipts, or a Shark report.
+//! Read-only stdio MCP for host-selected HPROFs, diagnosis receipts, live recordings,
+//! or a Shark report. Frozen tools cannot change their startup-selected sources.
 //! This binary uses the memory library; the library does not compile its protocol.
 mod args;
 mod automated;

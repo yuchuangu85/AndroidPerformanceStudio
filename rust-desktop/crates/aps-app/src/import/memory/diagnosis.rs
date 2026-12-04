@@ -5,9 +5,9 @@ use crate::source::memory_diagnosis::OpenVerifiedMemoryField;
 use crate::studio::{self, StudioColors};
 use aps_contracts::SourceDigest;
 use aps_memory::diagnosis::{
-    DiagnosisBuild, DiagnosisComparison, DiagnosisHeap, DiagnosisProcess, DiagnosisSample,
-    DiagnosisSession, DiagnosisStage, DiagnosisState, HeapObservation, HoldingFieldObservation,
-    MAX_SESSION_MS, MetricComparison, automation,
+    DiagnosisBuild, DiagnosisComparison, DiagnosisHeap, DiagnosisOrigin, DiagnosisProcess,
+    DiagnosisSample, DiagnosisSession, DiagnosisStage, DiagnosisState, HeapObservation,
+    HoldingFieldObservation, MAX_SESSION_MS, MetricComparison, automation,
 };
 use aps_platform::CancellationToken;
 use aps_ui_foundation::Language;
@@ -19,7 +19,7 @@ use gpui_kit::{
 };
 use std::{
     collections::{BTreeSet, HashMap},
-    path::PathBuf,
+    path::{Path, PathBuf},
     sync::Arc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
@@ -37,6 +37,7 @@ pub(in crate::import) struct DiagnosisUi {
     active: Option<Live>,
     pending_end: Option<(DiagnosisState, Option<String>)>,
     scenario: Option<Entity<InputState>>,
+    handoff_scenario: Option<String>,
     recent: Vec<String>,
     loading: bool,
     reading_heap: bool,
@@ -47,10 +48,61 @@ pub(in crate::import) struct DiagnosisUi {
     usage_category: Option<aps_memory::diagnosis::usage::MemoryCategory>,
     // Paths are registered only after verification, by the application-owned
     // capture/reopen path. Arbitrary file-picker imports do not grant this.
+    verified_heaps: HashMap<PathBuf, String>,
     sources: HashMap<PathBuf, SourceBinding>,
 }
 
 impl DiagnosisUi {
+    fn register_heap(&mut self, run: &DiagnosisSession, heap: &DiagnosisHeap, path: PathBuf) {
+        self.verified_heaps
+            .insert(path.clone(), heap.sha256.clone());
+        if heap.build_verified
+            && let Some(build) = &run.build
+        {
+            self.sources.insert(
+                path,
+                SourceBinding {
+                    hprof: heap.sha256.clone(),
+                    package: run.process.package_name.clone(),
+                    apk: build.apk_sha256.clone(),
+                },
+            );
+        }
+    }
+
+    fn owns_heap(&self, path: &Path, digest: &str) -> bool {
+        self.current.as_ref().is_some_and(|run| {
+            !self.active.as_ref().is_some_and(|live| live.id != run.id)
+                && run.heaps.iter().any(|heap| heap.sha256 == digest)
+                && self
+                    .verified_heaps
+                    .get(path)
+                    .is_some_and(|value| value == digest)
+        })
+    }
+
+    fn comparison_pair<'a>(
+        &self,
+        tabs: impl IntoIterator<Item = (u64, &'a Path, &'a str)>,
+    ) -> Option<(u64, u64)> {
+        let run = self.current.as_ref()?;
+        let tabs: Vec<_> = tabs
+            .into_iter()
+            .filter(|(_, path, digest)| self.owns_heap(path, digest))
+            .collect();
+        // Use the same last-per-stage evidence as compare_runs, never tab-open
+        // order or a reproduction heap in place of baseline/cooldown.
+        let tab_for_stage = |stage| {
+            let heap = run.heaps.iter().rfind(|heap| heap.stage == stage)?;
+            tabs.iter()
+                .find(|(_, _, digest)| *digest == heap.sha256)
+                .map(|(id, _, _)| *id)
+        };
+        let before = tab_for_stage(DiagnosisStage::Baseline)?;
+        let after = tab_for_stage(DiagnosisStage::Cooldown)?;
+        (before != after).then_some((before, after))
+    }
+
     pub(super) fn automation_evidence(&self) -> Result<Option<aps_json::Value>, String> {
         if self.loading || self.active.is_some() || self.reading_heap {
             return Ok(None);
@@ -221,6 +273,31 @@ fn same_target(process: &DiagnosisProcess, target: Option<&HeapCaptureTarget>) -
     })
 }
 
+fn verify_live_process(
+    expected: &DiagnosisProcess,
+    observed: &DiagnosisProcess,
+) -> Result<(), String> {
+    expected.identity()?;
+    observed.identity()?;
+    if expected != observed {
+        return Err("The live recording process exited, rebooted or reused its PID. Start a new live observation before diagnosis.".into());
+    }
+    Ok(())
+}
+
+fn same_live_origin(
+    origin: Option<&DiagnosisOrigin>,
+    recording_id: &str,
+    recording_digest: &str,
+    target_index: usize,
+) -> bool {
+    origin.is_some_and(|origin| {
+        origin.recording_id == recording_id
+            && origin.recording_digest == recording_digest
+            && origin.target_index == target_index
+    })
+}
+
 fn observation_sample(
     start: Instant,
     outcome: Result<super::live_compare::DiagnosisMeminfo, String>,
@@ -275,6 +352,60 @@ impl ImportWorkspace {
             .map(|run| run.id.as_str())
     }
 
+    pub(super) fn diagnosis_matches_live_origin(
+        &self,
+        recording_id: &str,
+        recording_digest: &str,
+        target_index: usize,
+    ) -> bool {
+        let ui = &self.memory_diagnosis;
+        if ui.loading
+            || ui.reading_heap
+            || ui.retest.busy
+            || self.busy
+            || self.memory_capture.in_progress
+        {
+            return false;
+        }
+        let Some(run) = &ui.current else {
+            return false;
+        };
+        if ui
+            .active
+            .as_ref()
+            .is_some_and(|live| live.id != run.id || live.started.is_none())
+        {
+            return false;
+        }
+        same_live_origin(
+            run.origin.as_ref(),
+            recording_id,
+            recording_digest,
+            target_index,
+        )
+    }
+
+    pub(super) fn diagnosis_owns_current_snapshot(&self) -> bool {
+        let (Some(path), Some(snapshot)) = (&self.path, &self.memory_state.snapshot) else {
+            return false;
+        };
+        self.memory_diagnosis
+            .owns_heap(path, &snapshot.source_digest)
+    }
+
+    pub(super) fn diagnosis_open_comparison_pair(&self) -> Option<(u64, u64)> {
+        let tabs = self.memory_snapshots.iter().filter_map(|tab| {
+            let snapshot = tab.state.snapshot.as_ref()?;
+            Some((tab.id, tab.path.as_path(), snapshot.source_digest.as_str()))
+        });
+        let current = self
+            .memory_snapshot_id
+            .zip(self.path.as_deref())
+            .zip(self.memory_state.snapshot.as_ref())
+            .map(|((id, path), snapshot)| (id, path, snapshot.source_digest.as_str()));
+        self.memory_diagnosis.comparison_pair(tabs.chain(current))
+    }
+
     pub(super) fn completed_retest_run(&self) -> Option<Arc<DiagnosisSession>> {
         let ui = &self.memory_diagnosis;
         if !ui.terminal_saved || ui.active.is_some() || ui.loading || ui.retest.busy {
@@ -288,6 +419,16 @@ impl ImportWorkspace {
 
     pub(super) fn diagnosis_is_active(&self) -> bool {
         self.memory_diagnosis.active.is_some()
+    }
+
+    pub(in crate::import::memory) fn diagnosis_handoff_ready(&self) -> bool {
+        self.memory_diagnosis.active.is_none()
+            && !self.memory_diagnosis.loading
+            && !self.memory_diagnosis.reading_heap
+            && !self.memory_diagnosis.retest.busy
+            && !self.memory_capture.in_progress
+            && !self.export_busy
+            && !self.busy
     }
 
     pub(super) fn bitmap_diagnosis_context(
@@ -344,16 +485,6 @@ impl ImportWorkspace {
     }
 
     fn diagnosis_start(&mut self, cx: &mut Context<Self>) {
-        if self.memory_live_comparison_running() {
-            return;
-        }
-        if self.memory_diagnosis.active.is_some()
-            || self.memory_diagnosis.loading
-            || self.memory_diagnosis.reading_heap
-            || self.busy
-        {
-            return;
-        }
         let Some(target) = self.memory_capture.target().cloned() else {
             return;
         };
@@ -361,8 +492,55 @@ impl ImportWorkspace {
             return;
         };
         let scenario = input.read(cx).value().trim().to_owned();
-        if scenario.is_empty() {
+        self.diagnosis_start_with(target, scenario, None, cx);
+    }
+
+    pub(in crate::import::memory) fn diagnosis_start_from_live(
+        &mut self,
+        origin: DiagnosisOrigin,
+        target: HeapCaptureTarget,
+        expected: DiagnosisProcess,
+        scenario: String,
+        cx: &mut Context<Self>,
+    ) {
+        self.diagnosis_start_with(target, scenario, Some((origin, expected)), cx);
+    }
+
+    fn diagnosis_start_with(
+        &mut self,
+        target: HeapCaptureTarget,
+        scenario: String,
+        origin: Option<(DiagnosisOrigin, DiagnosisProcess)>,
+        cx: &mut Context<Self>,
+    ) {
+        if self.memory_live_comparison_running() {
             return;
+        }
+        if !self.diagnosis_handoff_ready() {
+            return;
+        }
+        let scenario = scenario.trim().to_owned();
+        if scenario.is_empty() || scenario.len() > 256 {
+            return;
+        }
+        if let Some((origin, expected)) = &origin {
+            if let Err(error) = origin
+                .validate()
+                .and_then(|()| expected.identity().map(|_| ()))
+            {
+                self.memory_diagnosis.error = Some(error);
+                cx.notify();
+                return;
+            }
+            if !same_target(expected, Some(&target)) {
+                self.memory_diagnosis.error =
+                    Some("Live recording target differs from the requested diagnosis.".into());
+                cx.notify();
+                return;
+            }
+            self.memory_capture.bind_diagnosis_target(target.clone());
+            self.memory_diagnosis.handoff_scenario = Some(scenario.clone());
+            self.memory_set_view_mode(MemoryViewMode::Diagnosis, cx);
         }
         let id = super::super::new_session_id();
         let cancel = CancellationToken::new();
@@ -381,7 +559,11 @@ impl ImportWorkspace {
             async move {
                 let root = root()?;
                 let probe = DiagnosisProbe::open(target, &root, &cancel)?;
+                if let Some((_, expected)) = &origin {
+                    verify_live_process(expected, &probe.process())?;
+                }
                 let build = probe.apk_digests(&cancel);
+                probe.verify(&cancel)?;
                 if cancel.is_cancelled() {
                     return Err("Diagnosis cancelled.".into());
                 }
@@ -391,6 +573,9 @@ impl ImportWorkspace {
                     .as_millis() as u64;
                 let mut run =
                     DiagnosisSession::new(id, scenario, probe.process(), INTERVAL_MS, now)?;
+                if let Some((origin, _)) = origin {
+                    run.set_origin(origin)?;
+                }
                 let warning = match build {
                     Ok(apk_sha256) => {
                         run.set_build(DiagnosisBuild {
@@ -433,6 +618,7 @@ impl ImportWorkspace {
                         }
                         Ok(_) => {
                             this.memory_diagnosis.active = None;
+                            this.memory_capture.release_diagnosis_target();
                             this.memory_diagnosis.error =
                                 Some("Selected process changed before recording.".into());
                             cx.notify();
@@ -440,6 +626,7 @@ impl ImportWorkspace {
                         }
                         Err(error) => {
                             this.memory_diagnosis.active = None;
+                            this.memory_capture.release_diagnosis_target();
                             this.memory_diagnosis.error = Some(error);
                             cx.notify();
                             None
@@ -625,6 +812,7 @@ impl ImportWorkspace {
             cx.notify();
             return;
         }
+        self.memory_capture.release_diagnosis_target();
         self.memory_diagnosis.error = error;
         if let Some(started) = live.started
             && let Some(run) = self.memory_diagnosis.current.as_mut()
@@ -720,7 +908,7 @@ impl ImportWorkspace {
             && self.diagnosis_active_id(&run.id)
         {
             if let Some(heap) = run.heaps.last() {
-                self.register_diagnosis_source(&run, heap, path);
+                self.memory_diagnosis.register_heap(&run, heap, path);
             }
             self.memory_diagnosis.current = Some(Arc::new(run));
         }
@@ -728,26 +916,6 @@ impl ImportWorkspace {
             self.diagnosis_end(state, error, cx);
         }
         cx.notify();
-    }
-
-    fn register_diagnosis_source(
-        &mut self,
-        run: &DiagnosisSession,
-        heap: &DiagnosisHeap,
-        path: PathBuf,
-    ) {
-        if heap.build_verified
-            && let Some(build) = &run.build
-        {
-            self.memory_diagnosis.sources.insert(
-                path,
-                SourceBinding {
-                    hprof: heap.sha256.clone(),
-                    package: run.process.package_name.clone(),
-                    apk: build.apk_sha256.clone(),
-                },
-            );
-        }
     }
 
     pub(crate) fn verified_memory_snapshot(&self) -> Option<(SourceDigest, Option<SourceDigest>)> {
@@ -865,7 +1033,8 @@ impl ImportWorkspace {
                 }
                 match result {
                     Ok(path) => {
-                        this.register_diagnosis_source(&run, &heap, path.clone());
+                        this.memory_diagnosis
+                            .register_heap(&run, &heap, path.clone());
                         if this.path.as_ref() == Some(&path) {
                             this.memory_set_view_mode(MemoryViewMode::Classes, cx);
                         } else if let Some(tab) = this
@@ -985,6 +1154,9 @@ impl ImportWorkspace {
                 })
             })
             .clone();
+        if let Some(scenario) = self.memory_diagnosis.handoff_scenario.take() {
+            input.update(cx, |input, cx| input.set_value(scenario, window, cx));
+        }
         let ui = &self.memory_diagnosis;
         let live = ui.active.as_ref();
         let running = live.and_then(|live| live.started).is_some();
@@ -1068,6 +1240,23 @@ impl ImportWorkspace {
         }
         if let Some(error) = &ui.error {
             page = page.child(studio::supporting(error.clone(), colors));
+        }
+        if let Some(origin) = ui.current.as_ref().and_then(|run| run.origin.as_ref()) {
+            page = page.child(studio::supporting(
+                format!(
+                    "{} {} · {} · {}–{} ms · {}",
+                    l("Linked live recording:", "关联实时记录："),
+                    origin.recording_id,
+                    origin.recording_digest,
+                    origin.source_start_ms,
+                    origin.source_end_ms,
+                    l(
+                        "New diagnosis baseline; live samples are not imported.",
+                        "使用新诊断基线，不导入旧实时样本。"
+                    ),
+                ),
+                colors,
+            ));
         }
         if let Some(run) = &ui.current {
             page = page.child(self.render_diagnosis_run(run, colors, cx));
@@ -1502,7 +1691,189 @@ fn metric_row(unit: &str, m: &MetricComparison) -> String {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use std::path::Path;
+
+    fn investigation_ui() -> (DiagnosisUi, Vec<PathBuf>) {
+        let mut run = DiagnosisSession::new(
+            "investigation".into(),
+            "test scenario".into(),
+            DiagnosisProcess {
+                serial: "device".into(),
+                pid: 42,
+                process_name: "com.example".into(),
+                package_name: "com.example".into(),
+                boot_id: "boot".into(),
+                start_ticks: 1,
+            },
+            INTERVAL_MS,
+            1,
+        )
+        .unwrap();
+        for (index, stage) in [
+            DiagnosisStage::Baseline,
+            DiagnosisStage::Baseline,
+            DiagnosisStage::Reproduce,
+            DiagnosisStage::Cooldown,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            run.heaps.push(DiagnosisHeap {
+                sha256: format!("{index:064x}"),
+                size_bytes: 1,
+                start_ms: index as u64 * 100,
+                end_ms: index as u64 * 100 + 1,
+                stage,
+                observation: None,
+                build_verified: false,
+            });
+        }
+        let paths: Vec<_> = run
+            .heaps
+            .iter()
+            .map(|heap| PathBuf::from(format!("verified/{}.hprof", heap.sha256)))
+            .collect();
+        let mut ui = DiagnosisUi::default();
+        for (heap, path) in run.heaps.iter().zip(&paths) {
+            ui.register_heap(&run, heap, path.clone());
+        }
+        ui.current = Some(Arc::new(run));
+        (ui, paths)
+    }
+
+    #[::core::prelude::v1::test]
+    fn verified_diagnosis_heap_without_build_allows_investigation_not_source_jumps() {
+        let (mut ui, paths) = investigation_ui();
+        let run = ui.current.as_ref().unwrap().clone();
+        let digest = &run.heaps[0].sha256;
+        assert!(run.build.is_none());
+        assert!(ui.owns_heap(&paths[0], digest));
+        assert!(ui.sources.is_empty());
+        assert!(!ui.owns_heap(Path::new("unverified/import.hprof"), digest));
+        assert!(!ui.owns_heap(&paths[0], &run.heaps[1].sha256));
+        ui.verified_heaps.remove(&paths[0]);
+        assert!(!ui.owns_heap(&paths[0], digest));
+    }
+
+    #[::core::prelude::v1::test]
+    fn diagnosis_comparison_uses_latest_baseline_to_cooldown_not_tab_open_order() {
+        let (ui, paths) = investigation_ui();
+        let heaps = &ui.current.as_ref().unwrap().heaps;
+        let tabs = [
+            (1, paths[3].as_path(), heaps[3].sha256.as_str()),
+            (2, paths[2].as_path(), heaps[2].sha256.as_str()),
+            (3, paths[1].as_path(), heaps[1].sha256.as_str()),
+        ];
+        assert_eq!(ui.comparison_pair(tabs), Some((3, 1)));
+        // An earlier baseline or reproduction heap is not a silent substitute
+        // for the last-per-stage pair used by the formal retest comparison.
+        assert_eq!(
+            ui.comparison_pair([
+                tabs[0],
+                tabs[1],
+                (4, paths[0].as_path(), heaps[0].sha256.as_str()),
+            ]),
+            None
+        );
+        assert_eq!(ui.comparison_pair([tabs[1], tabs[2]]), None);
+        assert_eq!(
+            ui.comparison_pair([
+                tabs[2],
+                (
+                    1,
+                    Path::new("unverified/cooldown.hprof"),
+                    heaps[3].sha256.as_str()
+                ),
+            ]),
+            None
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn verified_heap_routes_reject_a_different_active_diagnosis() {
+        let (mut ui, paths) = investigation_ui();
+        let run = ui.current.as_ref().unwrap().clone();
+        ui.active = Some(Live {
+            id: "different-run".into(),
+            started: Some(Instant::now()),
+            cancel: CancellationToken::new(),
+            probing: false,
+            capturing: false,
+        });
+        assert!(!ui.owns_heap(&paths[1], &run.heaps[1].sha256));
+        assert_eq!(
+            ui.comparison_pair([
+                (1, paths[1].as_path(), run.heaps[1].sha256.as_str()),
+                (2, paths[3].as_path(), run.heaps[3].sha256.as_str()),
+            ]),
+            None
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn live_handoff_requires_the_exact_frozen_process_not_just_a_pid_or_name() {
+        let expected = DiagnosisProcess {
+            serial: "device-A".into(),
+            pid: 42,
+            process_name: "com.example".into(),
+            package_name: "com.example".into(),
+            boot_id: "boot-A".into(),
+            start_ticks: 123,
+        };
+        assert!(verify_live_process(&expected, &expected).is_ok());
+        for field in ["serial", "pid", "name", "package", "boot", "ticks"] {
+            let mut observed = expected.clone();
+            match field {
+                "serial" => observed.serial = "device-B".into(),
+                "pid" => observed.pid += 1,
+                "name" => observed.process_name.push_str(":remote"),
+                "package" => observed.package_name = "com.other".into(),
+                "boot" => observed.boot_id = "boot-B".into(),
+                "ticks" => observed.start_ticks += 1,
+                _ => unreachable!(),
+            }
+            assert!(
+                verify_live_process(&expected, &observed).is_err(),
+                "{field}"
+            );
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn live_followup_requires_the_exact_recording_digest_and_target_origin() {
+        let origin = DiagnosisOrigin {
+            recording_id: "live-run".into(),
+            recording_digest: "a".repeat(64),
+            target_index: 2,
+            source_start_ms: 10,
+            source_end_ms: 20,
+            metric: None,
+        };
+        assert!(same_live_origin(
+            Some(&origin),
+            "live-run",
+            &"a".repeat(64),
+            2
+        ));
+        assert!(!same_live_origin(None, "live-run", &"a".repeat(64), 2));
+        assert!(!same_live_origin(
+            Some(&origin),
+            "other-run",
+            &"a".repeat(64),
+            2
+        ));
+        assert!(!same_live_origin(
+            Some(&origin),
+            "live-run",
+            &"b".repeat(64),
+            2
+        ));
+        assert!(!same_live_origin(
+            Some(&origin),
+            "live-run",
+            &"a".repeat(64),
+            1
+        ));
+    }
 
     #[::core::prelude::v1::test]
     fn holding_fields_require_observed_owners_and_do_not_guess_coverage() {

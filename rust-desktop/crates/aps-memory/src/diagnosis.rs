@@ -61,6 +61,36 @@ pub struct DiagnosisProcess {
     pub boot_id: String,
     pub start_ticks: u64,
 }
+
+/// A link to a frozen live recording, not samples in this diagnosis clock.
+#[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]
+#[serde(deny_unknown_fields)]
+pub struct DiagnosisOrigin {
+    pub recording_id: String,
+    pub recording_digest: String,
+    pub target_index: usize,
+    pub source_start_ms: u64,
+    pub source_end_ms: u64,
+    pub metric: Option<crate::live_recording::MetricKey>,
+}
+
+impl DiagnosisOrigin {
+    pub fn validate(&self) -> Result<(), String> {
+        checked_id(&self.recording_id)?;
+        checked_digest(&self.recording_digest)?;
+        if self.target_index >= 16
+            || self.source_start_ms > self.source_end_ms
+            || self.source_end_ms > 24 * 60 * 60 * 1_000
+        {
+            return Err("Invalid live recording origin interval or target".into());
+        }
+        if let Some(metric) = &self.metric {
+            checked_text(&metric.category, 256)?;
+            checked_text(&metric.measure, 256)?;
+        }
+        Ok(())
+    }
+}
 impl DiagnosisProcess {
     pub fn identity(&self) -> Result<ProcessIdentity, String> {
         checked_text(&self.serial, 256)?;
@@ -237,6 +267,8 @@ pub struct DiagnosisSession {
     pub samples: Vec<DiagnosisSample>,
     pub heaps: Vec<DiagnosisHeap>,
     pub build: Option<DiagnosisBuild>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub origin: Option<DiagnosisOrigin>,
 }
 impl DiagnosisSession {
     pub fn new(
@@ -263,6 +295,7 @@ impl DiagnosisSession {
             samples: Vec::new(),
             heaps: Vec::new(),
             build: None,
+            origin: None,
         };
         result.validate()?;
         Ok(result)
@@ -272,6 +305,22 @@ impl DiagnosisSession {
         self.markers
             .last()
             .map_or(DiagnosisStage::Baseline, |marker| marker.stage)
+    }
+
+    /// Set provenance before acquiring this run's first observation. Baseline
+    /// markers and samples always start afresh in the diagnosis clock.
+    pub fn set_origin(&mut self, origin: DiagnosisOrigin) -> Result<(), String> {
+        origin.validate()?;
+        if self.origin.is_some()
+            || !self.samples.is_empty()
+            || !self.heaps.is_empty()
+            || self.markers.len() != 1
+        {
+            return Err("Diagnosis origin can only be set once before observations".into());
+        }
+        self.mutate()?;
+        self.origin = Some(origin);
+        Ok(())
     }
 
     pub fn last_ms(&self) -> u64 {
@@ -384,6 +433,9 @@ impl DiagnosisSession {
         checked_id(&self.id)?;
         checked_text(&self.scenario, 256)?;
         self.process.identity()?;
+        if let Some(origin) = &self.origin {
+            origin.validate()?;
+        }
         if self.schema_version != SCHEMA_VERSION
             || !matches!(self.sample_interval_ms, 1_000 | 2_000 | 5_000)
             || self.created_unix_ms == 0
@@ -473,6 +525,7 @@ impl DiagnosisSession {
                 || previous.scenario != self.scenario
                 || previous.process != self.process
                 || previous.sample_interval_ms != self.sample_interval_ms
+                || previous.origin != self.origin
                 || !self.markers.starts_with(&previous.markers)
                 || !self.samples.starts_with(&previous.samples)
                 || !self.heaps.starts_with(&previous.heaps)
@@ -1040,6 +1093,132 @@ fn compare_values(mut a: Vec<i128>, mut b: Vec<i128>) -> Option<MetricComparison
 
 #[cfg(test)]
 mod tests;
+
+#[cfg(test)]
+mod live_origin_tests {
+    use super::*;
+
+    fn draft() -> DiagnosisSession {
+        DiagnosisSession::new(
+            "diagnosis".into(),
+            "private scenario".into(),
+            DiagnosisProcess {
+                serial: "private-device".into(),
+                pid: 42,
+                process_name: "com.private".into(),
+                package_name: "com.private".into(),
+                boot_id: "boot".into(),
+                start_ticks: 123,
+            },
+            2_000,
+            100,
+        )
+        .unwrap()
+    }
+
+    fn origin() -> DiagnosisOrigin {
+        DiagnosisOrigin {
+            recording_id: "opaque-live-origin-id".into(),
+            recording_digest: "a".repeat(64),
+            target_index: 0,
+            source_start_ms: 700_000,
+            source_end_ms: 800_000,
+            metric: None,
+        }
+    }
+
+    #[test]
+    fn origin_keeps_a_fresh_baseline_clock_and_old_receipts_remain_compatible() {
+        let mut run = draft();
+        let old = serde_json::to_vec(&run).unwrap();
+        assert!(!String::from_utf8_lossy(&old).contains("origin"));
+        assert!(
+            serde_json::from_slice::<DiagnosisSession>(&old)
+                .unwrap()
+                .origin
+                .is_none()
+        );
+        run.set_origin(origin()).unwrap();
+        assert!(run.samples.is_empty());
+        assert!(run.heaps.is_empty());
+        assert_eq!(run.last_ms(), 0);
+        assert_eq!(
+            run.markers,
+            [DiagnosisMarker {
+                stage: DiagnosisStage::Baseline,
+                at_ms: 0
+            }]
+        );
+        assert_eq!(run.sample_interval_ms, 2_000);
+        assert_eq!(MAX_SESSION_MS, 600_000);
+        assert!(run.set_origin(origin()).is_err());
+    }
+
+    #[test]
+    fn origin_is_immutable_across_durable_revisions_and_projection_is_minimized() {
+        let root = aps_platform::TempWorkspace::create(&std::env::temp_dir()).unwrap();
+        let mut run = draft();
+        let mut linked = origin();
+        linked.metric = Some(crate::live_recording::MetricKey {
+            section: crate::live_recording::MetricSection::Summary,
+            category: "private-oem-label".into(),
+            measure: "PSS".into(),
+            unit: crate::live_recording::MetricUnit::Kib,
+        });
+        run.set_origin(linked).unwrap();
+        run.save(root.path()).unwrap();
+        let saved = fs::read(root.path().join("run-diagnosis.json")).unwrap();
+        let mut changed = run.clone();
+        changed.origin.as_mut().unwrap().target_index = 1;
+        changed.revision += 1;
+        assert!(changed.save(root.path()).is_err());
+        assert_eq!(
+            fs::read(root.path().join("run-diagnosis.json")).unwrap(),
+            saved
+        );
+        let text = serde_json::to_string(&automation::summary(&run).unwrap()).unwrap();
+        assert!(text.contains("liveOrigin"));
+        assert!(text.contains("baselineImported\":false"));
+        for private in [
+            "private-device",
+            "private scenario",
+            "com.private",
+            "opaque-live-origin-id",
+            "private-oem-label",
+        ] {
+            assert!(!text.contains(private), "{private}");
+        }
+    }
+
+    #[test]
+    fn malformed_origin_and_post_observation_attachment_are_rejected() {
+        for change in ["id", "digest", "target", "interval", "budget"] {
+            let mut value = origin();
+            match change {
+                "id" => value.recording_id = "../other".into(),
+                "digest" => value.recording_digest = "wrong".into(),
+                "target" => value.target_index = 16,
+                "interval" => value.source_start_ms = value.source_end_ms + 1,
+                "budget" => value.source_end_ms = 24 * 60 * 60 * 1_000 + 1,
+                _ => unreachable!(),
+            }
+            assert!(draft().set_origin(value).is_err(), "{change}");
+        }
+        let mut run = draft();
+        run.record_sample(DiagnosisSample {
+            start_ms: 0,
+            end_ms: 100,
+            raw: Some("new meminfo".into()),
+            pss_kib: Some(0),
+            rss_kib: None,
+            swap_pss_kib: None,
+            breakdown: Default::default(),
+            error: None,
+        })
+        .unwrap();
+        assert!(run.set_origin(origin()).is_err());
+    }
+}
 
 // One deterministic, privacy-minimized projection for GUI, CLI, MCP and AI.
 // Raw meminfo, paths, package/device identity and free-form scenario text stay local.
