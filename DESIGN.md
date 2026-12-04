@@ -1413,15 +1413,35 @@ client (GPUI's default is a null client), so any provider request failed with
 - Refresh, Start comparison, Stop and Export HTML reuse the Memory navigation
   toolbar button component: 24px height and 11px supporting text, including its
   disabled and accent states. Keep their existing enablement and callbacks.
-- Live UI peer tabs follow this eight-section order: Capture, Summary, Detail,
+- Live UI peer tabs follow this nine-section order: Capture, Summary, Growth, Detail,
   Objects, SQL, Budget, AppInfo, Notes. Label Capture as "Capture & devices"
   / "采集与设备" and place it first; the default remains App Summary. Only Capture
-  contains the recording-management card followed by the paired device-status
-  cards, including on an empty session. Live raw previews stay in device cards;
+  contains sibling Current recording / 当前记录 and Recording history / 历史记录
+  cards, followed by the paired device-status cards, including on an empty session.
+  The current card owns scenario input and recording controls; the history card
+  owns the loaded recording list and its empty state, without implying disk-wide
+  discovery. Live raw previews stay directly visible in device cards;
   Raw is an HTML-only section. Remove these cards from every other tab;
   keep verified full-recording summaries only in Summary, separate from controls.
-  Metric tabs retain their own metric analysis controls, subject to Detail's
-  individual-metric-only content boundary below.
+  Label Growth "Growth analysis" / "增长分析"; place it after Summary and before
+  Detail. It owns Top 5 positive PSS growth and linked/specialist investigations.
+  Use `memory_compare_growth_note` only in Growth to explain that growth is the
+  latest value minus each device's own baseline, independent of the statistics
+  range, and linked diagnosis freezes comparison and verifies recording. The
+  offline Growth section may reuse this context as frozen evidence text.
+  Without a comparison session, show "No comparison session" / "暂无对比会话"
+  and no executable investigation actions.
+- One shared compact analysis toolbar sits outside the scrolling metric content.
+  Show it on Summary, Growth, Detail, Objects, SQL and Budget; hide it on Capture,
+  AppInfo and Notes. Baseline, absolute/delta mode, favorites, shared cursor and
+  range controls remain reachable on every analysis tab, including Detail.
+  Reuse the same state across tabs; do not add an analysis-settings tab.
+  Organize actions into three labeled clusters: Baseline & display / 基线与显示
+  (baseline actions, absolute/delta mode and favorites), Cursor / 游标
+  (previous/next observation and clear), and Statistics interval / 统计区间
+  (start/end endpoints and clear). Keep current cursor/range context concise
+  and inline; expose chart interaction guidance in a tooltip instead of a
+  permanent long instruction line. Wrap clusters when width requires it.
 - Place App info after Budget and Notes after App info. Show the full introductory sampling
   note, dynamic selected-device count, and metric/observation/timing notes only
   in Notes; do not keep these explanations permanently visible in the main view.
@@ -1448,12 +1468,35 @@ client (GPUI's default is a null client), so any provider request failed with
   including boot_id/start_ticks; Capture lists target serial, PID and process.
 - The Memory detail content area only shows individual metric cards that follow
   the PSS accounting panel in the old layout. Hide recording controls/summaries,
-  device-status cards, global analysis controls and the PSS panel on this tab,
+  device-status cards, investigation actions and the PSS panel on this tab,
   including automatic tab fallback. Keep shared toolbar, live totals, tabs and
-  status bar. App Summary retains investigation/accounting content and verified
+  status bar and the shared analysis toolbar outside the scrolling cards. App
+  Summary retains PSS accounting content and verified
   full-recording summaries, but omits recording controls, device-status cards and
-  its bottom metric charts. HTML follows this Summary/Detail separation while
+  its bottom metric charts. Top 5 and linked/specialist actions belong to Growth.
+  HTML follows this Summary/Growth/Detail separation while
   retaining the other Summary metrics as tables rather than dropping their data.
+- Within Detail, use a page-local group filter in this order: All groups / 全部分组,
+  Heap / 堆, Mappings / 映射, Dalvik details / Dalvik 明细, and Other details /
+  其他明细. These are presentation groups, not additional peer tabs or serialized
+  metric sections; Objects, SQL and Budget remain peer tabs. Default to All groups.
+  Show counts after applying favorites; preserve the selected group across metric
+  tabs, keyed to the comparison session and reset when that session changes.
+  Keep an empty selection and show the localized no-match message rather than
+  falling back to another group or tab.
+  Project existing Detail metrics by source first: categories prefixed with
+  `Dalvik Details /` always belong to Dalvik details, including child heap or
+  mmap rows. Other `* Details /...` sources remain Other details. Preserve exact
+  source headings as nested groups within their destination. Only top-level
+  Native Heap, Dalvik Heap, other `* Heap` categories or Heap Size/Alloc/Free
+  measures belong to Heap; top-level categories ending in ` mmap` belong to
+  Mappings. Remaining top-level rows, including Total, Stack and Unknown, belong
+  to Other details. Retain every original `MetricKey`, label, unit and raw value;
+  group without aggregating or summing metrics.
+  HTML Detail uses the identical source-first grouping and nested source headings,
+  rendering every group with all retained metrics regardless of the live group
+  or favorites filter. Use static headings, without JavaScript group controls;
+  preserve the existing bounded export and evidence semantics.
 - Put sampling/stopped state, session elapsed time and rolling-history duration
   in the existing bottom status bar, not a separate content card. Live session
   status replaces idle snapshot text while leaving notices and errors visible.
@@ -1498,8 +1541,8 @@ client (GPUI's default is a null client), so any provider request failed with
 - Export HTML snapshots the retained history at click time, even during a run.
   The offline report includes all recorded metric groups, regardless of the
   active tab, with the same per-device colors and gaps for unavailable points.
-  The HTML report uses a fixed, non-scrolling nine-item left navigation in order:
-  Capture, Summary, Detail, Objects, SQL, Budget, AppInfo, Notes, Raw, and an
+  The HTML report uses a fixed, non-scrolling ten-item left navigation in order:
+  Capture, Summary, Growth, Detail, Objects, SQL, Budget, AppInfo, Notes, Raw, and an
   independently vertically scrollable right content pane. Navigation selects a
   single section, defaults to App Summary and supports keyboard/hash navigation.
   The common Total PSS/RSS/Swap PSS table uses Name plus one column per device.
@@ -1508,8 +1551,10 @@ client (GPUI's default is a null client), so any provider request failed with
   frozen capture/device evidence without executable live actions; original
   meminfo, per-attempt timing/errors and complete bound identity evidence
   (including boot_id/start_ticks) remain in Raw. Summary contains grouped PSS
-  value/share columns and a horizontal Top 5 comparison across devices, not
-  Summary line charts. Preserve
+  value/share columns and verified full-recording summaries, without line charts.
+  Growth contains the horizontal Top 5 comparison across devices and frozen
+  scenario status, without executable investigation actions or scenario editing.
+  Preserve
   every other Summary metric in comparison tables. Detail contains only individual
   metric cards, with each statistic in a named row and each device in its own column.
   Other data tables likewise compare all devices in the same table, not separate
@@ -1569,7 +1614,7 @@ client (GPUI's default is a null client), so any provider request failed with
   actual top-level rows, omit nested Dalvik tables and auxiliary metrics from
   their sums, preserve unknown vendor rows and expose signed accounting gaps.
   Never invent a balancing category or add these views together. Keep their source
-  metrics without adding an accounting panel to HTML Detail; Summary Top 5 uses
+  metrics without adding an accounting panel to HTML Detail; Growth Top 5 uses
   a shared horizontal device comparison, separate from its PSS share table.
   Its rows are the union of each device's Top 5 categories. Each device cell
   shows its actual available baseline delta, including zero, negative and
@@ -1580,8 +1625,8 @@ client (GPUI's default is a null client), so any provider request failed with
   reported Total PSS, original categories and the signed accounting difference.
   Keep missing values unavailable rather than zero-filled; when reported Total
   PSS is zero, shares are unavailable. Use local horizontal scrolling on narrow
-  windows. Keep Top 5 growth and its linked-diagnosis and follow-up investigation
-  actions outside this table in the live UI. The offline report preserves the
+  windows. Move Top 5 growth and its linked-diagnosis and follow-up investigation
+  actions into Growth, outside Summary, in the live UI. The offline report preserves the
   comparison data without introducing executable investigation actions.
 - Live chart time labels use three equal-width slots aligned left, center and
   right, so unequal endpoint text cannot move the midpoint label. Plot rendering
@@ -1592,7 +1637,7 @@ client (GPUI's default is a null client), so any provider request failed with
   device minus the other, in one standard metric's original unit. Require
   compatible semantics and a conservative 1.5-second observation-age, duration
   and start/end-skew gate. Vendor labels alone do not establish comparability.
-- The offline HTML uses the nine-section navigation above and preserves escaping,
+- The offline HTML uses the ten-section navigation above and preserves escaping,
   a no-script CSP and the bounded 4 MiB export limit. Freeze baseline/display/
   cursor/selection plus complete retained history and P0 audit errors; retain
   full bound identities and bounded raw meminfo previews, while the session keeps
@@ -1613,13 +1658,19 @@ client (GPUI's default is a null client), so any provider request failed with
   prefix recovery are visible. Stop commits the last chunk. Direct application
   exit can lose up to 15 pending attempts; reopening is read-only and never
   resumes devices. Full-session summaries are streamed from verified chunks and
-  appear only in Summary, separately from Capture's recording-management card.
-- Scenario text belongs beside recording controls in Capture & devices.
+  appear only in Summary, separately from Capture's current-recording card.
+- Scenario text belongs beside recording controls in Capture's Current recording
+  card. Growth displays the current field value/status using the existing scenario
+  label and required prompt. Its "Edit scenario" / "编辑场景" action routes to
+  the Capture input; do not create a second scenario editor. Top 5 growth is an
+  observation, not an optimization-benefit verdict.
   Freeze-and-diagnose first
   finalizes and verifies the parent archive, then rechecks the chosen process
   instance and starts the existing diagnosis with a fresh Baseline@0. Store an
   explicit immutable origin; do not reclassify old samples as the new baseline.
-- Place specialist routes beside relevant positive-growth categories. A route
+- Place specialist routes beside relevant positive-growth categories in Growth.
+  Keep freeze/verification and exact recording-to-diagnosis source prerequisites.
+  A route
   cannot borrow an unrelated diagnosis's heap or trace. Missing matched evidence
   leads to the established import/capture entry with an explicit prerequisite,
   never automatic collection or guessed object/trace associations.

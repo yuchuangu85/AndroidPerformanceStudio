@@ -3,6 +3,7 @@
 use super::super::widgets::toolbar_button;
 use super::analysis::{self, DisplayMode, PairIssue, TimeRange};
 use super::axis::SignedAxisScale;
+use super::detail::{self, DetailGroup};
 #[path = "interaction.rs"]
 mod interaction;
 use super::meminfo::MetricUnit;
@@ -102,6 +103,7 @@ enum ReportTab {
     #[default]
     Metrics,
     Capture,
+    Growth,
     AppInfo,
     Notes,
 }
@@ -110,6 +112,7 @@ enum ReportTab {
 struct ReportControls {
     chose_section: bool,
     tab: ReportTab,
+    detail_group: Option<DetailGroup>,
 }
 
 impl ImportWorkspace {
@@ -139,6 +142,7 @@ impl ImportWorkspace {
         let showing_notes = matches!(controls.read(cx).tab, ReportTab::Notes);
         let showing_app_info = matches!(controls.read(cx).tab, ReportTab::AppInfo);
         let showing_capture = matches!(controls.read(cx).tab, ReportTab::Capture);
+        let showing_growth = matches!(controls.read(cx).tab, ReportTab::Growth);
         let showing_metrics = matches!(controls.read(cx).tab, ReportTab::Metrics);
         let mut actions = div()
             .flex()
@@ -211,6 +215,8 @@ impl ImportWorkspace {
                     SECTIONS.len() + 1
                 } else if showing_capture {
                     SECTIONS.len() + 2
+                } else if showing_growth {
+                    SECTIONS.len() + 3
                 } else {
                     state.section as usize
                 },
@@ -244,9 +250,10 @@ impl ImportWorkspace {
         } else {
             state.section
         };
-        let show_overview = section != MetricSection::Detail;
         content = content.when(showing_capture, |content| {
-            content.child(super::archive::controls(self, &scenario, colors, cx))
+            content
+                .child(super::archive::controls(self, &scenario, colors, cx))
+                .child(super::archive::history_controls(self, colors, cx))
         });
         if !showing_capture && let Some(error) = &state.archive.error {
             content = content.child(error_text(error.clone(), colors));
@@ -326,9 +333,10 @@ impl ImportWorkspace {
                 SECTIONS
                     .into_iter()
                     .enumerate()
-                    .map(|(index, (candidate, key))| {
+                    .flat_map(|(index, (candidate, key))| {
+                        let growth_controls = controls.clone();
                         let controls = controls.clone();
-                        studio::tab_button(
+                        let metric_tab = studio::tab_button(
                             ("memory-compare-section", index),
                             language.text(key),
                             showing_metrics && section == candidate,
@@ -342,6 +350,26 @@ impl ImportWorkspace {
                             this.memory_compare.section = candidate;
                             cx.notify();
                         }))
+                        .into_any_element();
+                        let mut buttons = vec![metric_tab];
+                        if candidate == MetricSection::Summary {
+                            let controls = growth_controls;
+                            buttons.push(
+                                studio::tab_button(
+                                    "memory-compare-growth",
+                                    language.text(TextKey::MemoryCompareGrowthAnalysis),
+                                    showing_growth,
+                                    colors,
+                                )
+                                .on_click(cx.listener(move |_, _, _, cx| {
+                                    controls
+                                        .update(cx, |controls, _| controls.tab = ReportTab::Growth);
+                                    cx.notify();
+                                }))
+                                .into_any_element(),
+                            );
+                        }
+                        buttons
                     }),
             )
             .child({
@@ -375,34 +403,22 @@ impl ImportWorkspace {
             .filter(|key| key.section == section)
             .filter(|key| !state.favorites_only || state.favorites.contains(*key))
             .collect();
-        if showing_metrics && let Some(error) = &state.favorites_error {
+        if (showing_metrics || showing_growth)
+            && let Some(error) = &state.favorites_error
+        {
             content = content.child(error_text(error.clone(), colors));
         }
         if showing_metrics && let Some(session) = &state.session {
-            if show_overview {
-                content = content.child(analysis_controls(
-                    session,
-                    state.favorites_only,
-                    language,
-                    colors,
-                    cx,
-                ));
-            }
             if section == MetricSection::Summary {
                 content = content.when_some(
                     super::archive::full_summary(self, colors, cx),
                     |content, summary| content.child(summary),
                 );
-                content = content.child(accounting_panel(
-                    session,
-                    section,
-                    !state.archive.busy,
-                    language,
-                    colors,
-                    cx,
-                ));
+                content = content.child(accounting_panel(session, section, language, colors));
             }
-            if section != MetricSection::Summary && section_keys.is_empty() {
+            if !matches!(section, MetricSection::Summary | MetricSection::Detail)
+                && section_keys.is_empty()
+            {
                 content = content.child(studio::card(colors).flex_shrink_0().child(
                     studio::supporting(
                         language.text(if state.favorites_only {
@@ -425,17 +441,36 @@ impl ImportWorkspace {
                         cx,
                     ));
                 }
-            } else if section != MetricSection::Summary {
-                for row_keys in section_keys.chunks(CHARTS_PER_ROW) {
-                    let mut row = div()
+            } else if section == MetricSection::Detail {
+                let groups = detail::grouped(&section_keys, controls.read(cx).detail_group);
+                if groups.is_empty() {
+                    content = content.child(studio::card(colors).flex_shrink_0().child(
+                        studio::supporting(
+                            language.text(TextKey::MemoryCompareDetailNoMatches),
+                            colors,
+                        ),
+                    ));
+                }
+                for group in groups {
+                    let count: usize = group.sources.iter().map(|source| source.keys.len()).sum();
+                    let mut panel = div()
                         .w_full()
+                        .min_w_0()
                         .flex()
+                        .flex_col()
                         .flex_shrink_0()
-                        .gap(px(metrics::CARD_GAP));
-                    for key in row_keys {
-                        row = row.child(
-                            metric_card(
-                                key,
+                        .gap(px(metrics::CARD_GAP))
+                        .child(studio::section_title(
+                            format!("{} ({count})", language.text(group.kind.label())),
+                            colors,
+                        ));
+                    for source in group.sources {
+                        panel = panel
+                            .when_some(source.name, |panel, name| {
+                                panel.child(studio::supporting(name.to_owned(), colors))
+                            })
+                            .child(metric_grid(
+                                &source.keys,
                                 session,
                                 &state.favorites,
                                 TimeRange {
@@ -446,16 +481,83 @@ impl ImportWorkspace {
                                 colors,
                                 window,
                                 cx,
-                            )
-                            .flex_1()
-                            .min_w_0(),
-                        );
+                            ));
                     }
-                    for _ in row_keys.len()..CHARTS_PER_ROW {
-                        row = row.child(div().flex_1().min_w_0());
-                    }
-                    content = content.child(row);
+                    content = content.child(panel);
                 }
+            } else if section != MetricSection::Summary {
+                content = content.child(metric_grid(
+                    &section_keys,
+                    session,
+                    &state.favorites,
+                    TimeRange {
+                        start,
+                        end: elapsed,
+                    },
+                    language,
+                    colors,
+                    window,
+                    cx,
+                ));
+            }
+        }
+        if showing_growth {
+            let scenario_value = scenario.read(cx).value();
+            let scenario_value = scenario_value.trim();
+            let mut context = studio::card(colors)
+                .min_w_0()
+                .flex_shrink_0()
+                .child(studio::section_title(
+                    language.text(TextKey::MemoryCompareGrowthAnalysis),
+                    colors,
+                ))
+                .child(studio::supporting(
+                    language.text(TextKey::MemoryCompareGrowthNote),
+                    colors,
+                ));
+            context = context.child(studio::supporting(
+                if scenario_value.is_empty() {
+                    language
+                        .text(TextKey::MemoryCompareScenarioRequired)
+                        .to_owned()
+                } else {
+                    format!(
+                        "{}: {scenario_value}",
+                        language.text(TextKey::MemoryCompareScenario)
+                    )
+                },
+                colors,
+            ));
+            let focus = scenario.read(cx).focus_handle(cx);
+            let controls = controls.clone();
+            context = context.child(
+                studio::compact_text_button(
+                    "memory-compare-edit-scenario",
+                    language.text(TextKey::MemoryCompareEditScenario),
+                    !state.archive.busy,
+                    false,
+                    colors,
+                )
+                .on_click(cx.listener(move |_, _, window, cx| {
+                    controls.update(cx, |controls, _| controls.tab = ReportTab::Capture);
+                    focus.focus(window, cx);
+                    cx.notify();
+                })),
+            );
+            content = content.child(context);
+            if let Some(session) = &state.session {
+                content = content.child(growth_panel(
+                    session,
+                    !state.archive.busy && self.diagnosis_handoff_ready(),
+                    language,
+                    colors,
+                    cx,
+                ));
+            } else {
+                content = content.child(studio::supporting(
+                    language.text(TextKey::MemoryCompareNoSession),
+                    colors,
+                ));
             }
         }
         if showing_notes {
@@ -473,9 +575,112 @@ impl ImportWorkspace {
             .child(actions)
             .child(overall_values(state, language, colors))
             .child(tabs)
+            .when(showing_metrics || showing_growth, |page| {
+                page.when_some(state.session.as_ref(), |page, session| {
+                    page.child(analysis_controls(
+                        session,
+                        state.favorites_only,
+                        language,
+                        colors,
+                        cx,
+                    ))
+                })
+            })
+            .when(
+                showing_metrics && section == MetricSection::Detail && state.session.is_some(),
+                |page| {
+                    page.child(detail_filters(
+                        &section_keys,
+                        &controls,
+                        language,
+                        colors,
+                        cx,
+                    ))
+                },
+            )
             .child(content)
             .into_any_element()
     }
+}
+
+fn detail_filters(
+    keys: &[&MetricKey],
+    controls: &Entity<ReportControls>,
+    language: Language,
+    colors: &StudioColors,
+    cx: &mut Context<ImportWorkspace>,
+) -> Stateful<Div> {
+    let selected = controls.read(cx).detail_group;
+    let filters = std::iter::once((None, TextKey::MemoryCompareDetailAll)).chain(
+        DetailGroup::ALL
+            .into_iter()
+            .map(|group| (Some(group), group.label())),
+    );
+    div()
+        .id("memory-compare-detail-filters")
+        .w_full()
+        .flex_shrink_0()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(metrics::PANEL_GAP))
+        .children(filters.enumerate().map(|(index, (filter, label))| {
+            let controls = controls.clone();
+            let count = keys
+                .iter()
+                .filter(|key| filter.is_none_or(|group| detail::group_for(key) == group))
+                .count();
+            studio::compact_text_button(
+                ("memory-compare-detail-filter", index),
+                format!("{} ({count})", language.text(label)),
+                true,
+                selected == filter,
+                colors,
+            )
+            .on_click(cx.listener(move |_, _, _, cx| {
+                controls.update(cx, |controls, _| controls.detail_group = filter);
+                cx.notify();
+            }))
+        }))
+}
+
+#[allow(clippy::too_many_arguments)]
+fn metric_grid(
+    keys: &[&MetricKey],
+    session: &Session,
+    favorites: &BTreeSet<MetricKey>,
+    range: TimeRange,
+    language: Language,
+    colors: &StudioColors,
+    window: &mut Window,
+    cx: &mut Context<ImportWorkspace>,
+) -> Div {
+    let mut grid = div()
+        .w_full()
+        .min_w_0()
+        .flex()
+        .flex_col()
+        .flex_shrink_0()
+        .gap(px(metrics::CARD_GAP));
+    for row_keys in keys.chunks(CHARTS_PER_ROW) {
+        let mut row = div()
+            .w_full()
+            .flex()
+            .flex_shrink_0()
+            .gap(px(metrics::CARD_GAP));
+        for key in row_keys {
+            row = row.child(
+                metric_card(key, session, favorites, range, language, colors, window, cx)
+                    .flex_1()
+                    .min_w_0(),
+            );
+        }
+        for _ in row_keys.len()..CHARTS_PER_ROW {
+            row = row.child(div().flex_1().min_w_0());
+        }
+        grid = grid.child(row);
+    }
+    grid
 }
 
 fn application_info(series: &[Series], language: Language, colors: &StudioColors) -> Div {
@@ -1083,12 +1288,20 @@ fn analysis_controls(
     language: Language,
     colors: &StudioColors,
     cx: &mut Context<ImportWorkspace>,
-) -> Div {
+) -> Stateful<Div> {
     let id = session.id;
     let range = session.display_range(session.latest_elapsed());
     let window = analysis::window(session.latest_elapsed());
-    let mut actions = div().flex().flex_wrap().gap(px(metrics::PANEL_GAP));
-    actions = actions.child(
+    let action_group = |label| {
+        div()
+            .min_w_0()
+            .flex()
+            .flex_wrap()
+            .items_center()
+            .gap(px(4.))
+            .child(studio::supporting(language.text(label), colors))
+    };
+    let mut display = action_group(TextKey::MemoryCompareToolbarDisplay).child(
         studio::compact_text_button(
             "memory-compare-baseline",
             language.text(TextKey::MemoryCompareSetBaseline),
@@ -1112,7 +1325,7 @@ fn analysis_controls(
         (0, DisplayMode::Absolute, TextKey::MemoryCompareAbsolute),
         (1, DisplayMode::Delta, TextKey::MemoryCompareDeltaMode),
     ] {
-        actions = actions.child(
+        display = display.child(
             studio::compact_text_button(
                 ("memory-compare-display", index as usize),
                 language.text(label),
@@ -1127,7 +1340,7 @@ fn analysis_controls(
             })),
         );
     }
-    actions = actions.child(
+    display = display.child(
         studio::compact_text_button(
             "memory-compare-favorites-only",
             language.text(if favorites_only {
@@ -1146,6 +1359,7 @@ fn analysis_controls(
             }
         })),
     );
+    let mut cursor = action_group(TextKey::MemoryCompareToolbarCursor);
     for (index, forward, label) in [
         (0, false, TextKey::MemoryComparePreviousPoint),
         (1, true, TextKey::MemoryCompareNextPoint),
@@ -1159,7 +1373,7 @@ fn analysis_controls(
             forward,
             window,
         );
-        actions = actions.child(
+        cursor = cursor.child(
             studio::compact_text_button(
                 ("memory-compare-step-cursor", index as usize),
                 language.text(label),
@@ -1167,6 +1381,7 @@ fn analysis_controls(
                 false,
                 colors,
             )
+            .tooltip(language.text(TextKey::MemoryCompareInteractionHint))
             .on_click(cx.listener(move |this, _, _, cx| {
                 if current_session(this, id) {
                     this.memory_compare_set_cursor(target, cx);
@@ -1174,6 +1389,21 @@ fn analysis_controls(
             })),
         );
     }
+    cursor = cursor.child(
+        studio::compact_text_button(
+            "memory-compare-clear-cursor",
+            language.text(TextKey::MemoryCompareClearCursor),
+            session.analysis.cursor.is_some(),
+            false,
+            colors,
+        )
+        .on_click(cx.listener(move |this, _, _, cx| {
+            if current_session(this, id) {
+                this.memory_compare_set_cursor(None, cx);
+            }
+        })),
+    );
+    let mut interval = action_group(TextKey::MemoryCompareToolbarRange);
     for (index, start, label) in [
         (0, true, TextKey::MemoryCompareRangeStart),
         (1, false, TextKey::MemoryCompareRangeEnd),
@@ -1182,7 +1412,7 @@ fn analysis_controls(
             .analysis
             .cursor
             .map(|cursor| interval_at_cursor(range, cursor, start));
-        actions = actions.child(
+        interval = interval.child(
             studio::compact_text_button(
                 ("memory-compare-interval-endpoint", index as usize),
                 language.text(label),
@@ -1190,6 +1420,7 @@ fn analysis_controls(
                 false,
                 colors,
             )
+            .tooltip(language.text(TextKey::MemoryCompareInteractionHint))
             .on_click(cx.listener(move |this, _, _, cx| {
                 if current_session(this, id) {
                     this.memory_compare_set_range(target, cx);
@@ -1197,38 +1428,33 @@ fn analysis_controls(
             })),
         );
     }
-    actions = actions
-        .child(
-            studio::compact_text_button(
-                "memory-compare-clear-range",
-                language.text(TextKey::MemoryCompareClearRange),
-                session.analysis.selection.is_some(),
-                false,
-                colors,
-            )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if current_session(this, id) {
-                    this.memory_compare_set_range(None, cx);
-                }
-            })),
+    interval = interval.child(
+        studio::compact_text_button(
+            "memory-compare-clear-range",
+            language.text(TextKey::MemoryCompareClearRange),
+            session.analysis.selection.is_some(),
+            false,
+            colors,
         )
-        .child(
-            studio::compact_text_button(
-                "memory-compare-clear-cursor",
-                language.text(TextKey::MemoryCompareClearCursor),
-                session.analysis.cursor.is_some(),
-                false,
-                colors,
-            )
-            .on_click(cx.listener(move |this, _, _, cx| {
-                if current_session(this, id) {
-                    this.memory_compare_set_cursor(None, cx);
-                }
-            })),
-        );
-    let mut panel = studio::card(colors)
-        .flex_shrink_0()
-        .child(actions)
+        .on_click(cx.listener(move |this, _, _, cx| {
+            if current_session(this, id) {
+                this.memory_compare_set_range(None, cx);
+            }
+        })),
+    );
+    let actions = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(metrics::CARD_GAP))
+        .child(display)
+        .child(cursor)
+        .child(interval);
+    let mut context = div()
+        .flex()
+        .flex_wrap()
+        .items_center()
+        .gap(px(metrics::PANEL_GAP))
         .child(studio::supporting(
             language.format(
                 TextKey::MemoryCompareSelectedRange,
@@ -1238,13 +1464,9 @@ fn analysis_controls(
                 ],
             ),
             colors,
-        ))
-        .child(studio::supporting(
-            language.text(TextKey::MemoryCompareInteractionHint),
-            colors,
         ));
     if let Some(time) = session.analysis.cursor {
-        panel = panel.child(studio::supporting(
+        context = context.child(studio::supporting(
             language.format(
                 TextKey::MemoryCompareCursor,
                 &[("time", &elapsed_number(time))],
@@ -1257,12 +1479,24 @@ fn analysis_controls(
         .iter()
         .any(|series| series.baseline.is_none())
     {
-        panel = panel.child(studio::supporting(
+        context = context.child(studio::supporting(
             language.text(TextKey::MemoryCompareDeltaNeedsBaseline),
             colors,
         ));
     }
-    panel
+    div()
+        .id("memory-compare-analysis-toolbar")
+        .w_full()
+        .flex_shrink_0()
+        .flex()
+        .flex_col()
+        .gap(px(metrics::PANEL_GAP))
+        .p(px(metrics::COMPACT_PADDING))
+        .bg(colors.toolbar)
+        .border_b_1()
+        .border_color(colors.border)
+        .child(actions)
+        .child(context)
 }
 
 fn current_session(workspace: &ImportWorkspace, id: u64) -> bool {
@@ -1692,13 +1926,10 @@ fn pss_share_table(
 fn accounting_panel(
     session: &Session,
     section: MetricSection,
-    ready: bool,
     language: Language,
     colors: &StudioColors,
-    cx: &mut Context<ImportWorkspace>,
 ) -> Div {
-    let series = &session.series;
-    let mut panel = studio::card(colors)
+    studio::card(colors)
         .min_w_0()
         .flex_shrink_0()
         .child(studio::section_title(
@@ -1709,11 +1940,55 @@ fn accounting_panel(
             language.text(TextKey::MemoryCompareAccountingNote),
             colors,
         ))
-        .child(pss_share_table(session, section, language, colors));
+        .child(pss_share_table(session, section, language, colors))
+}
+
+fn growth_panel(
+    session: &Session,
+    ready: bool,
+    language: Language,
+    colors: &StudioColors,
+    cx: &mut Context<ImportWorkspace>,
+) -> Div {
+    let mut panel = studio::card(colors)
+        .min_w_0()
+        .flex_shrink_0()
+        .child(studio::section_title(
+            language.text(TextKey::MemoryCompareTopGrowth),
+            colors,
+        ));
+    let section = MetricSection::Summary;
+    let series = &session.series;
     for (index, series) in series.iter().enumerate() {
         let mut device = div().flex().flex_col().gap(px(2.)).child(label_swatch(
             device_name(series),
             Some(series_color(index, colors)),
+            colors,
+        ));
+        device = device.child(studio::supporting(
+            series.baseline.as_ref().map_or_else(
+                || {
+                    language
+                        .text(TextKey::MemoryCompareDeltaNeedsBaseline)
+                        .to_owned()
+                },
+                |baseline| {
+                    language.format(
+                        TextKey::MemoryCompareBaselineAt,
+                        &[
+                            ("start", &format!("{:.3}", baseline.started.as_secs_f64())),
+                            ("end", &format!("{:.3}", baseline.elapsed.as_secs_f64())),
+                        ],
+                    )
+                },
+            ),
+            colors,
+        ));
+        device = device.child(studio::supporting(
+            series.samples.back().map_or_else(
+                || language.text(TextKey::MemoryCompareWaiting).to_owned(),
+                |sample| attempt_label(sample, session.latest_elapsed(), language),
+            ),
             colors,
         ));
         device = device.child(studio::section_title(
@@ -2393,17 +2668,18 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
-    fn summary_keeps_accounting_without_charts_and_detail_only_keeps_metric_cards() {
+    fn summary_keeps_accounting_without_charts_and_detail_keeps_grouped_metric_cards() {
         let source = include_str!("view.rs")
             .split("#[cfg(test)]")
             .next()
             .unwrap();
         let workspace = source.split_once("fn comparison_notes(").unwrap().0;
-        assert!(workspace.contains("let show_overview = section != MetricSection::Detail"));
-        let controls = workspace.split_once("if show_overview {").unwrap().1;
-        assert!(
-            controls.starts_with("\n                content = content.child(analysis_controls(")
+        assert!(!workspace.contains("show_overview"));
+        assert_eq!(
+            workspace.matches("page.child(analysis_controls(").count(),
+            1
         );
+        assert!(!workspace.contains("content.child(analysis_controls("));
         let accounting = workspace
             .split_once("if section == MetricSection::Summary {")
             .unwrap()
@@ -2414,12 +2690,11 @@ mod tests {
             .split_once("else if section != MetricSection::Summary {")
             .unwrap()
             .1;
-        assert!(charts.contains("section_keys.chunks(CHARTS_PER_ROW)"));
-        assert!(charts.contains("metric_card("));
-        assert!(
-            !workspace
-                .contains("matches!(section, MetricSection::Summary | MetricSection::Detail)")
-        );
+        assert!(charts.contains("content = content.child(metric_grid("));
+        let grid = workspace.split_once("fn metric_grid(").unwrap().1;
+        assert!(grid.contains("keys.chunks(CHARTS_PER_ROW)"));
+        assert!(grid.contains("metric_card("));
+        assert!(workspace.contains("else if section == MetricSection::Detail {"));
     }
 
     #[::core::prelude::v1::test]
@@ -2598,7 +2873,7 @@ mod tests {
         assert!(tabs.find("SECTIONS").unwrap() < app_info);
         assert!(app_info < tabs.find("\"memory-compare-notes\"").unwrap());
         assert!(tabs.contains("showing_metrics && section == candidate"));
-        for tab in ["Metrics", "Capture", "AppInfo", "Notes"] {
+        for tab in ["Metrics", "Capture", "Growth", "AppInfo", "Notes"] {
             assert!(tabs.contains(&format!("controls.tab = ReportTab::{tab}")));
         }
         assert!(
@@ -2632,10 +2907,8 @@ mod tests {
         assert_eq!(source.matches("super::archive::controls(").count(), 1);
         assert_eq!(source.matches("series_card(\n").count(), 2); // call and function definition
         assert!(capture.contains("content = content.when(showing_capture, |content|"));
-        assert!(
-            capture
-                .contains("content.child(super::archive::controls(self, &scenario, colors, cx))")
-        );
+        assert!(capture.contains(".child(super::archive::controls(self, &scenario, colors, cx))"));
+        assert!(capture.contains(".child(super::archive::history_controls(self, colors, cx))"));
         assert!(capture.contains("if showing_capture && let Some(session) = &state.session {"));
         assert!(!capture.contains("showing_metrics && show_overview"));
         assert!(
@@ -2880,17 +3153,166 @@ mod tests {
         assert!(table.contains("analysis::pss_breakdown(series, section)"));
         assert!(table.contains(".overflow_x_scrollbar()"));
         assert!(!table.contains("studio::card(colors)"));
-        let panel = source
+        let (panel, growth) = source
             .split_once("fn accounting_panel(")
             .unwrap()
             .1
             .split_once("fn followup_actions(")
             .unwrap()
-            .0;
+            .0
+            .split_once("fn growth_panel(")
+            .unwrap();
         assert!(panel.contains(".child(pss_share_table(session, section, language, colors))"));
-        assert!(panel.contains("analysis::top_growth(series, section, 5)"));
-        assert!(panel.contains("this.memory_compare_handoff(index, Some(metric.clone()), cx)"));
-        assert!(panel.contains("device = device.child(followup_actions("));
+        assert!(!panel.contains("top_growth"));
+        assert!(!panel.contains("memory_compare_handoff"));
+        assert!(growth.contains("analysis::top_growth(series, section, 5)"));
+        assert!(growth.contains("this.memory_compare_handoff(index, Some(metric.clone()), cx)"));
+        assert!(growth.contains("device = device.child(followup_actions("));
+    }
+
+    #[::core::prelude::v1::test]
+    fn growth_has_its_own_tab_and_routes_scenario_editing_to_the_existing_input() {
+        let source = include_str!("view.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap();
+        let workspace = source.split_once("fn application_info(").unwrap().0;
+        let tabs = workspace
+            .split_once("let tabs = div()")
+            .unwrap()
+            .1
+            .split_once("let section_keys:")
+            .unwrap()
+            .0;
+        assert!(tabs.contains("if candidate == MetricSection::Summary {"));
+        assert!(tabs.contains("\"memory-compare-growth\""));
+        assert!(tabs.contains("controls.tab = ReportTab::Growth"));
+        let growth = workspace.split_once("if showing_growth {").unwrap().1;
+        assert!(growth.contains("let scenario_value = scenario.read(cx).value()"));
+        assert!(growth.contains("TextKey::MemoryCompareGrowthNote"));
+        assert!(growth.contains("TextKey::MemoryCompareScenarioRequired"));
+        assert!(growth.contains("TextKey::MemoryCompareNoSession"));
+        assert!(growth.contains("controls.tab = ReportTab::Capture"));
+        assert!(growth.contains("focus.focus(window, cx)"));
+        assert!(growth.contains("content.child(growth_panel("));
+        assert!(!growth.contains("Input::new"));
+        let growth_panel = source
+            .split_once("fn growth_panel(")
+            .unwrap()
+            .1
+            .split_once("fn followup_actions(")
+            .unwrap()
+            .0;
+        assert!(growth_panel.contains("let section = MetricSection::Summary"));
+        assert!(growth_panel.contains("TextKey::MemoryCompareBaselineAt"));
+        assert!(
+            growth_panel
+                .contains("sample| attempt_label(sample, session.latest_elapsed(), language)")
+        );
+        assert!(!growth_panel.contains("session.analysis.selection"));
+        assert!(!growth_panel.contains("session.analysis.cursor"));
+        assert_eq!(
+            Language::SimplifiedChinese.text(TextKey::MemoryCompareGrowthAnalysis),
+            "增长分析"
+        );
+    }
+
+    #[::core::prelude::v1::test]
+    fn analysis_toolbar_is_shared_outside_scrolling_metric_content_including_detail() {
+        let source = include_str!("view.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap();
+        let page = source
+            .split_once("studio::page_fill(colors)")
+            .unwrap()
+            .1
+            .split_once("fn application_info(")
+            .unwrap()
+            .0;
+        assert!(page.contains(".when(showing_metrics || showing_growth, |page|"));
+        assert_eq!(page.matches("page.child(analysis_controls(").count(), 1);
+        assert!(
+            page.find(".child(tabs)").unwrap()
+                < page.find("page.child(analysis_controls(").unwrap()
+        );
+        assert!(
+            page.find("page.child(analysis_controls(").unwrap()
+                < page.find(".child(content)").unwrap()
+        );
+        assert!(!page.contains("section != MetricSection::Detail"));
+        let toolbar = source
+            .split_once("fn analysis_controls(")
+            .unwrap()
+            .1
+            .split_once("fn current_session(")
+            .unwrap()
+            .0;
+        assert!(toolbar.contains("\"memory-compare-analysis-toolbar\""));
+        assert!(toolbar.contains(".flex_shrink_0()"));
+        assert!(!toolbar.contains("studio::card(colors)"));
+        for callback in [
+            "this.memory_compare_set_baseline(cx)",
+            "this.memory_compare_set_mode(mode, cx)",
+            "this.memory_compare_set_cursor(target, cx)",
+            "this.memory_compare_set_range(target, cx)",
+            "this.memory_compare_set_range(None, cx)",
+            "this.memory_compare_set_cursor(None, cx)",
+            "this.memory_compare.favorites_only = !this.memory_compare.favorites_only",
+        ] {
+            assert!(
+                toolbar.contains(callback),
+                "missing shared action: {callback}"
+            );
+        }
+        assert!(toolbar.contains("current_session(this, id)"));
+        for label in [
+            "MemoryCompareToolbarDisplay",
+            "MemoryCompareToolbarCursor",
+            "MemoryCompareToolbarRange",
+        ] {
+            assert!(toolbar.contains(&format!("action_group(TextKey::{label})")));
+        }
+        assert!(toolbar.contains(".tooltip(language.text(TextKey::MemoryCompareInteractionHint))"));
+        assert!(!toolbar.contains(".child(studio::supporting(\n            language.text(TextKey::MemoryCompareInteractionHint)"));
+    }
+
+    #[::core::prelude::v1::test]
+    fn detail_filter_is_shared_with_favorites_and_preserves_original_source_headings() {
+        let source = include_str!("view.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap();
+        let metrics = source
+            .split_once("let section_keys: Vec<_> = keys")
+            .unwrap()
+            .1
+            .split_once("if showing_growth {")
+            .unwrap()
+            .0;
+        assert!(metrics.contains("!state.favorites_only || state.favorites.contains(*key)"));
+        assert!(metrics.contains("detail::grouped(&section_keys, controls.read(cx).detail_group)"));
+        assert!(metrics.contains("TextKey::MemoryCompareDetailNoMatches"));
+        assert!(metrics.contains(".when_some(source.name, |panel, name|"));
+        assert!(metrics.contains("&source.keys,"));
+        let page = source.split_once("studio::page_fill(colors)").unwrap().1;
+        assert!(
+            page.find("page.child(detail_filters(").unwrap()
+                < page.find(".child(content)").unwrap()
+        );
+        let filters = source
+            .split_once("fn detail_filters(")
+            .unwrap()
+            .1
+            .split_once("fn metric_grid(")
+            .unwrap()
+            .0;
+        assert!(filters.contains("TextKey::MemoryCompareDetailAll"));
+        assert!(filters.contains("DetailGroup::ALL"));
+        assert!(filters.contains("detail::group_for(key) == group"));
+        assert!(filters.contains("controls.detail_group = filter"));
+        assert!(filters.contains("selected == filter"));
+        assert!(!filters.contains("memory_compare_set_"));
     }
 
     #[::core::prelude::v1::test]

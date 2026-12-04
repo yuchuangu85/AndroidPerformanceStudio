@@ -5,6 +5,7 @@ use super::analysis::{
     pss_breakdown, top_growth,
 };
 use super::axis::SignedAxisScale;
+use super::detail;
 use super::{
     HISTORY_WINDOW, MetricKey, MetricSection, Series, Session, TimedSample, meminfo::MetricUnit,
 };
@@ -103,6 +104,13 @@ fn render(
             r##"<a id="nav-{id}" href="#{id}">{}</a>"##,
             Esc(language.text(label))
         )?;
+        if id == "summary" {
+            write!(
+                html,
+                r##"<a id="nav-growth" href="#growth">{}</a>"##,
+                Esc(language.text(TextKey::MemoryCompareGrowthAnalysis))
+            )?;
+        }
     }
     write!(
         html,
@@ -114,6 +122,10 @@ fn render(
         session.id,
     )?;
     render_overall(html, session, language)?;
+    let first = elapsed.saturating_sub(HISTORY_WINDOW);
+    let window = first..=elapsed;
+    let statistics_range = session.display_range(elapsed);
+    render_analysis_context(html, session, statistics_range, &window, language)?;
     write!(
         html,
         r#"<section id="capture" class="report-panel"><h2>{}</h2>"#,
@@ -122,9 +134,6 @@ fn render(
     render_devices(html, session, language)?;
     html.write_str("</section>")?;
 
-    let first = elapsed.saturating_sub(HISTORY_WINDOW);
-    let window = first..=elapsed;
-    let statistics_range = session.display_range(elapsed);
     let mut metrics = BTreeSet::new();
     for key in session
         .series
@@ -146,7 +155,6 @@ fn render(
             Esc(language.text(label))
         )?;
         if section == MetricSection::Summary {
-            render_analysis_context(html, session, statistics_range, &window, language)?;
             render_accounting(html, session, section, language)?;
         }
         let keys: Vec<_> = metrics
@@ -177,6 +185,39 @@ fn render(
                 render_metric_analysis(html, session, key, statistics_range, elapsed, language)?;
                 html.write_str("</article>")?;
             }
+        } else if section == MetricSection::Detail {
+            for group in detail::grouped(&keys, None) {
+                write!(
+                    html,
+                    "<div class=\"detail-group\" data-group=\"{}\"><h3>{}</h3>",
+                    group.kind.class(),
+                    Esc(language.text(group.kind.label()))
+                )?;
+                for source in group.sources {
+                    html.write_str("<div class=\"detail-source\">")?;
+                    if let Some(name) = source.name {
+                        write!(html, "<h4 class=\"detail-source-label\">{}</h4>", Esc(name))?;
+                    }
+                    write!(
+                        html,
+                        "<div class=\"metric-grid\" style=\"--metric-min-width:{}px\">",
+                        194 + session.series.len() * 144
+                    )?;
+                    for key in source.keys {
+                        render_metric(
+                            html,
+                            session,
+                            key,
+                            &window,
+                            statistics_range,
+                            elapsed,
+                            language,
+                        )?;
+                    }
+                    html.write_str("</div></div>")?;
+                }
+                html.write_str("</div>")?;
+            }
         } else {
             write!(
                 html,
@@ -197,6 +238,15 @@ fn render(
             html.write_str("</div>")?;
         }
         html.write_str("</section>")?;
+        if section == MetricSection::Summary {
+            write!(
+                html,
+                r#"<section id="growth" class="report-panel"><h2>{}</h2>"#,
+                Esc(language.text(TextKey::MemoryCompareGrowthAnalysis))
+            )?;
+            render_growth(html, session, language)?;
+            html.write_str("</section>")?;
+        }
     }
     render_app_info(html, session, language)?;
     write!(
@@ -1032,11 +1082,28 @@ fn render_accounting(
         }),
     )?;
     comparison_end(html)?;
+    html.write_str("</article>")
+}
+
+fn render_growth(html: &mut BoundedHtml, session: &Session, language: Language) -> fmt::Result {
+    html.write_str("<article class=\"baseline-context\">")?;
+    comparison_start(html, session, "baseline-comparison", language)?;
+    comparison_row(
+        html,
+        language.text(TextKey::MemoryCompareBaselineInterval),
+        session.series.iter().map(|series| {
+            series
+                .baseline
+                .as_ref()
+                .map(|point| format!("{}–{}", Time(point.started), Time(point.elapsed)))
+        }),
+    )?;
+    comparison_end(html)?;
     html.write_str("</article>")?;
     let growth: Vec<_> = session
         .series
         .iter()
-        .map(|series| top_growth(series, section, 5))
+        .map(|series| top_growth(series, MetricSection::Summary, 5))
         .collect();
     let keys: BTreeSet<_> = growth.iter().flatten().map(|row| &row.key).collect();
     if !keys.is_empty() {
@@ -1127,10 +1194,12 @@ const CSS: &str = r#"
 .report-shell{display:grid;grid-template-columns:220px minmax(0,1fr);grid-template-rows:minmax(0,1fr) 32px;height:100vh;height:100dvh;overflow:hidden}.report-nav{grid-row:1/-1;height:100%;overflow:hidden;display:flex;flex-direction:column;gap:6px;padding:24px 12px;border-right:1px solid #dbe3ef;background:#f4f4f5}.report-nav a{display:block;color:#174eb2;text-decoration:none;padding:12px;border-radius:6px;line-height:1.4}.report-nav a:hover{background:#dfe8f6}.report-nav a:focus-visible{outline:2px solid #174eb2;outline-offset:-2px}.report-content{min-width:0;min-height:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;padding:clamp(12px,2vw,28px)}.report-status{grid-column:2;min-width:0;padding:7px 12px;border-top:1px solid #dbe3ef;background:#f4f4f5;font-size:12px;white-space:nowrap;overflow:auto}
 dl{display:flex;flex-wrap:wrap;gap:8px 14px}dt,small{color:#475569}dd{margin:0 16px 0 0;font-weight:600}
 .report-panel{display:none}.report-content:not(:has(.report-panel:target)) #summary{display:block}.report-content:has(.report-panel:target) .report-panel{display:none}.report-content:has(.report-panel:target) .report-panel:target{display:block}
-body:not(:has(.report-panel:target)) #nav-summary,body:has(#capture:target) #nav-capture,body:has(#summary:target) #nav-summary,body:has(#detail:target) #nav-detail,body:has(#objects:target) #nav-objects,body:has(#sql:target) #nav-sql,body:has(#budget:target) #nav-budget,body:has(#app-info:target) #nav-app-info,body:has(#notes:target) #nav-notes,body:has(#raw:target) #nav-raw{background:#d6e4fc;color:#123c80;font-weight:600}
+.report-content>.analysis-context{display:none}.report-content:not(:has(.report-panel:target))>.analysis-context,.report-content:has(#summary:target,#growth:target,#detail:target,#objects:target,#sql:target,#budget:target)>.analysis-context{display:block}
+body:not(:has(.report-panel:target)) #nav-summary,body:has(#capture:target) #nav-capture,body:has(#summary:target) #nav-summary,body:has(#growth:target) #nav-growth,body:has(#detail:target) #nav-detail,body:has(#objects:target) #nav-objects,body:has(#sql:target) #nav-sql,body:has(#budget:target) #nav-budget,body:has(#app-info:target) #nav-app-info,body:has(#notes:target) #nav-notes,body:has(#raw:target) #nav-raw{background:#d6e4fc;color:#123c80;font-weight:600}
 @media(max-width:700px){.report-shell{grid-template-columns:140px minmax(0,1fr)}.report-nav{padding:12px 6px}.report-nav a{padding:8px 6px;font-size:12px}}@media(max-height:480px){.report-nav{padding-top:8px;gap:2px}.report-nav a{padding-top:4px;padding-bottom:4px}}
-@media print{html,body{height:auto;overflow:visible}.report-shell{display:block;height:auto;overflow:visible}.report-nav{display:none}.report-content{overflow:visible}.report-content .report-panel,#summary,.report-content:has(.report-panel:target) .report-panel{display:block}}
+@media print{html,body{height:auto;overflow:visible}.report-shell{display:block;height:auto;overflow:visible}.report-nav{display:none}.report-content{overflow:visible}.report-content>.analysis-context{display:block}.report-content .report-panel,#summary,.report-content:has(.report-panel:target) .report-panel{display:block}}
 section,article,details{margin:16px 0}article,details,.table{background:white;border:1px solid #dbe3ef;border-radius:8px}article,details{padding:12px}article h3{margin:0}article .table{border:0}.table{overflow:auto}.metric-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,var(--metric-min-width)),1fr));gap:16px;align-items:start}.metric-grid article{min-width:0;margin:0}.objects-table{margin-top:16px}
+.detail-group{min-width:0;margin-top:24px;padding-top:8px;border-top:1px solid #cbd5e1}.detail-group>h3{margin:8px 0 16px;font-size:18px}.detail-source{min-width:0;margin:16px 0}.detail-source-label{margin:0 0 12px;font-size:15px;color:#475569}
 table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}th,td{text-align:left;padding:8px 12px;border-bottom:1px solid #e2e8f0;min-width:70px;overflow-wrap:anywhere}.comparison-table{table-layout:fixed;min-width:calc(var(--columns)*144px)}.comparison-table thead th{text-align:center;background:#f4f4f5;font-weight:600}.comparison-table tbody td{text-align:right;overflow-wrap:normal;word-break:normal}.comparison-table thead tr:first-child th:first-child,.comparison-table tbody th{width:170px}.comparison-table th,.comparison-table td{border-right:1px solid #e2e8f0}.device-name{display:inline-flex;align-items:center;justify-content:center;max-width:100%}.device-name .swatch{flex-shrink:0}.notes-card li{padding-left:4px;margin:12px 0;line-height:1.6}
 svg{display:block;width:100%;height:auto}svg text{fill:#475569;font-size:18px}.y-tick{font-size:22px;font-variant-numeric:tabular-nums}.axis-unit{font-size:18px}.axis,.grid,.series{fill:none}.axis{stroke:#64748b}.grid{stroke:#e2e8f0}.selected-range{fill:#d6e4fc;fill-opacity:.45}.shared-cursor{stroke:#334155;stroke-width:1.5;stroke-dasharray:4 3;fill:none}.zero-axis{stroke:#64748b;stroke-dasharray:3 3;fill:none}.series{stroke-width:2;stroke-linejoin:round;stroke-linecap:round}.swatch{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px}
 summary{cursor:pointer;font-weight:600}pre{white-space:pre-wrap;overflow:auto;max-height:32em;background:#f1f5f9;padding:10px}
@@ -1365,19 +1434,20 @@ mod tests {
     }
 
     #[test]
-    fn report_navigation_is_fixed_and_switches_nine_ordered_independent_panels() {
+    fn report_navigation_is_fixed_and_switches_ten_ordered_independent_panels() {
         let html = render_html(&session(2), Duration::from_secs(10), Language::English).unwrap();
         assert!(html.contains("<div class=\"report-shell\">"));
         assert!(html.contains("<nav class=\"report-nav\""));
         assert!(
             html.contains("<main class=\"report-content\" id=\"report-content\" tabindex=\"0\">")
         );
-        assert_eq!(html.matches("class=\"report-panel\"").count(), 9);
-        assert_eq!(html.matches("id=\"nav-").count(), 9);
+        assert_eq!(html.matches("class=\"report-panel\"").count(), 10);
+        assert_eq!(html.matches("id=\"nav-").count(), 10);
         let mut previous_nav = 0;
         let mut previous_panel = 0;
         for id in [
-            "capture", "summary", "detail", "objects", "sql", "budget", "app-info", "notes", "raw",
+            "capture", "summary", "growth", "detail", "objects", "sql", "budget", "app-info",
+            "notes", "raw",
         ] {
             let nav = html
                 .find(&format!("id=\"nav-{id}\" href=\"#{id}\""))
@@ -1884,6 +1954,43 @@ mod tests {
                     }
                 }
                 for (section, category, measure, unit) in [
+                    (MetricSection::Detail, ".so mmap", "PSS", MetricUnit::Kib),
+                    (
+                        MetricSection::Detail,
+                        "Dalvik Details / .Heap",
+                        "PSS",
+                        MetricUnit::Kib,
+                    ),
+                    (
+                        MetricSection::Detail,
+                        "Dalvik Details / .Boot vdex mmap",
+                        "PSS",
+                        MetricUnit::Kib,
+                    ),
+                    (
+                        MetricSection::Detail,
+                        "Other Details / Vendor",
+                        "PSS",
+                        MetricUnit::Kib,
+                    ),
+                    (
+                        MetricSection::Detail,
+                        "Other Details / .Heap",
+                        "PSS",
+                        MetricUnit::Kib,
+                    ),
+                    (
+                        MetricSection::Detail,
+                        "Vendor Details / .Heap",
+                        "PSS",
+                        MetricUnit::Kib,
+                    ),
+                    (
+                        MetricSection::Detail,
+                        "Other Details / Total",
+                        "Count",
+                        MetricUnit::Count,
+                    ),
                     (MetricSection::Objects, "Views", "Count", MetricUnit::Count),
                     (
                         MetricSection::Objects,
@@ -1928,6 +2035,89 @@ mod tests {
     }
 
     #[test]
+    fn detail_report_preserves_every_card_and_source_identity_in_all_groups() {
+        let session = comparison_fixture();
+        let keys: BTreeSet<_> = session
+            .series
+            .iter()
+            .flat_map(|device| &device.samples)
+            .filter_map(|sample| sample.metrics.as_ref())
+            .flat_map(|metrics| metrics.keys())
+            .filter(|key| key.section == MetricSection::Detail)
+            .collect();
+        assert_eq!(keys.len(), 14);
+        for language in [Language::English, Language::SimplifiedChinese] {
+            let html = render_html(&session, Duration::from_secs(12), language).unwrap();
+            let details = panel(&html, "detail");
+            assert_eq!(details.matches("<article>").count(), keys.len());
+            assert_eq!(details.matches("<svg ").count(), keys.len());
+            assert_eq!(details.matches("class=\"detail-group\"").count(), 4);
+            for kind in detail::DetailGroup::ALL {
+                let marker = format!(
+                    "<div class=\"detail-group\" data-group=\"{}\"><h3>{}</h3>",
+                    kind.class(),
+                    Esc(language.text(kind.label()))
+                );
+                let group = details
+                    .split(&marker)
+                    .nth(1)
+                    .unwrap()
+                    .split("<div class=\"detail-group\"")
+                    .next()
+                    .unwrap();
+                let expected = keys.iter().filter(|key| detail::group_for(key) == kind);
+                assert_eq!(group.matches("<article>").count(), expected.clone().count());
+                for key in expected {
+                    let title = format!(
+                        "<article><h3>{} / {} <small>",
+                        Esc(&key.category),
+                        Esc(&key.measure)
+                    );
+                    assert_eq!(group.matches(&title).count(), 1, "{title}");
+                    assert_eq!(details.matches(&title).count(), 1, "{title}");
+                }
+            }
+            for source in ["Dalvik Details", "Other Details", "Vendor Details"] {
+                let marker = format!("<h4 class=\"detail-source-label\">{source}</h4>");
+                assert_eq!(details.matches(&marker).count(), 1);
+                let source_html = details
+                    .split(&marker)
+                    .nth(1)
+                    .unwrap()
+                    .split("<div class=\"detail-source\">")
+                    .next()
+                    .unwrap();
+                let expected = keys
+                    .iter()
+                    .filter(|key| detail::source_name(key) == Some(source));
+                assert_eq!(
+                    source_html.matches("<article>").count(),
+                    expected.clone().count()
+                );
+                for key in expected {
+                    assert!(source_html.contains(&format!(
+                        "<article><h3>{} / {} <small>",
+                        Esc(&key.category),
+                        Esc(&key.measure)
+                    )));
+                }
+            }
+            let count_card = details
+                .split("<article><h3>Other Details / Total / Count <small>")
+                .nth(1)
+                .unwrap()
+                .split("</article>")
+                .next()
+                .unwrap();
+            assert!(count_card.contains(&format!(
+                "<td>12288 {}</td>",
+                language.text(TextKey::MemoryCompareCount)
+            )));
+            assert!(!count_card.contains("MiB"));
+        }
+    }
+
+    #[test]
     fn capture_exclusively_contains_device_table_and_preserves_summary_analysis() {
         let session = comparison_fixture();
         for language in [Language::English, Language::SimplifiedChinese] {
@@ -1942,18 +2132,68 @@ mod tests {
             assert!(capture.contains("id=\"devices\""));
             assert!(capture.contains("class=\"table device-comparison\""));
             for id in [
-                "summary", "detail", "objects", "sql", "budget", "app-info", "notes", "raw",
+                "summary", "growth", "detail", "objects", "sql", "budget", "app-info", "notes",
+                "raw",
             ] {
                 assert!(!panel(&html, id).contains("id=\"devices\""), "{id}");
                 assert!(!panel(&html, id).contains("device-comparison"), "{id}");
             }
-            for class in ["analysis-context", "pss-accounting", "metric-analysis"] {
+            for class in ["pss-accounting", "metric-analysis"] {
                 assert!(panel(&html, "summary").contains(class), "{class}");
                 assert!(!capture.contains(class), "{class}");
+            }
+            assert_eq!(html.matches("class=\"analysis-context\"").count(), 1);
+            let context = html.split("class=\"analysis-context\"").nth(1).unwrap();
+            let context = context.split("</div>").next().unwrap();
+            assert!(context.contains(language.text(TextKey::MemoryCompareAbsolute)));
+            assert!(context.contains("2.000"));
+            assert!(context.contains("10.000"));
+            assert!(context.contains("12.000"));
+            assert!(
+                html.find("class=\"analysis-context\"").unwrap()
+                    < html.find("<section id=\"capture\"").unwrap()
+            );
+            assert!(CSS.contains("#summary:target,#growth:target,#detail:target,#objects:target,#sql:target,#budget:target"));
+            for id in [
+                "capture", "summary", "growth", "detail", "objects", "sql", "budget", "app-info",
+                "notes", "raw",
+            ] {
+                assert!(!panel(&html, id).contains("analysis-context"), "{id}");
             }
             assert!(!capture.contains("<svg"));
             for executable in ["<button", "<form", "<input", "<script"] {
                 assert!(!html.contains(executable), "{executable}");
+            }
+        }
+    }
+
+    #[test]
+    fn print_retains_shared_delta_context_regardless_of_selected_panel() {
+        let mut session = comparison_fixture();
+        session.analysis.mode = DisplayMode::Delta;
+        let print = CSS.split("@media print{").nth(1).unwrap();
+        assert!(print.contains(".report-content>.analysis-context{display:block}"));
+        for (suffix, language) in [
+            ("en", Language::English),
+            ("zh", Language::SimplifiedChinese),
+        ] {
+            let html = render_html(&session, Duration::from_secs(12), language).unwrap();
+            let context = html
+                .split("class=\"analysis-context\"")
+                .nth(1)
+                .unwrap()
+                .split("</div>")
+                .next()
+                .unwrap();
+            assert!(context.contains(language.text(TextKey::MemoryCompareDeltaMode)));
+            assert!(context.contains("2.000"));
+            assert!(context.contains("10.000"));
+            assert!(context.contains("12.000"));
+            if let Some(directory) = std::env::var_os("APS_TEST_REPORT_DIR") {
+                let directory = std::path::PathBuf::from(directory);
+                std::fs::create_dir_all(&directory).unwrap();
+                std::fs::write(directory.join(format!("report-print-{suffix}.html")), html)
+                    .unwrap();
             }
         }
     }
@@ -1989,6 +2229,14 @@ mod tests {
         }
         let summary = panel(&html, "summary");
         assert!(!summary.contains("<svg"));
+        assert!(!summary.contains("top-growth"));
+        let growth = panel(&html, "growth");
+        assert!(growth.contains("top-growth"));
+        assert!(growth.contains("baseline-context"));
+        assert!(growth.contains("1.000 s"));
+        assert!(!growth.contains("pss-accounting"));
+        assert!(!growth.contains("<svg"));
+        assert_eq!(html.matches("class=\"top-growth\"").count(), 1);
         let accounting = summary
             .split("class=\"pss-accounting\"")
             .nth(1)
@@ -2087,6 +2335,13 @@ mod tests {
     #[test]
     fn top_growth_rows_show_other_devices_actual_deltas_even_outside_their_top_five() {
         let mut session = session(2);
+        // Growth uses the latest sample against each frozen baseline even when
+        // the shared statistics selection and cursor point at older data.
+        session.analysis.selection = Some(TimeRange {
+            start: Duration::from_secs(1),
+            end: Duration::from_secs(1),
+        });
+        session.analysis.cursor = Some(Duration::from_secs(1));
         for (index, device) in session.series.iter_mut().enumerate() {
             let categories = if index == 0 {
                 vec![("Zero", 2), ("Negative", 2), ("Sixth", 2), ("Missing", 2)]
@@ -2119,7 +2374,9 @@ mod tests {
             device.samples.push_back(current);
         }
         let html = render_html(&session, Duration::from_secs(2), Language::English).unwrap();
-        let growth = panel(&html, "summary")
+        assert!(!panel(&html, "summary").contains("top-growth"));
+        assert_eq!(html.matches("class=\"top-growth\"").count(), 1);
+        let growth = panel(&html, "growth")
             .split("class=\"top-growth\"")
             .nth(1)
             .unwrap()

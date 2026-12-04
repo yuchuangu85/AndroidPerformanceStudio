@@ -538,16 +538,6 @@ pub(super) fn controls(
         )
         .child(
             crate::studio::compact_text_button(
-                "memory-live-list",
-                language.text(TextKey::MemoryCompareSavedRecordings),
-                ready,
-                false,
-                colors,
-            )
-            .on_click(cx.listener(|this, _, _, cx| this.memory_compare_list_recordings(cx))),
-        )
-        .child(
-            crate::studio::compact_text_button(
                 "memory-live-json",
                 language.text(TextKey::MemoryCompareExportEvidence),
                 ready && archive.loaded.is_some() && !workspace.export_busy,
@@ -564,6 +554,10 @@ pub(super) fn controls(
     }
     let mut panel = crate::studio::card(colors)
         .flex_shrink_0()
+        .child(crate::studio::section_title(
+            language.text(TextKey::MemoryCompareCurrentRecording),
+            colors,
+        ))
         .child(row)
         .child(crate::studio::supporting(
             language.text(TextKey::MemoryCompareRecordingBudget),
@@ -578,6 +572,39 @@ pub(super) fn controls(
     if let Some(error) = &archive.error {
         panel =
             panel.child(crate::studio::supporting(error.clone(), colors).text_color(colors.error));
+    }
+    panel
+}
+
+pub(super) fn history_controls(
+    workspace: &ImportWorkspace,
+    colors: &crate::studio::StudioColors,
+    cx: &mut Context<ImportWorkspace>,
+) -> Div {
+    let language = workspace.language;
+    let archive = &workspace.memory_compare.archive;
+    let ready = !archive.busy && !workspace.memory_compare.running();
+    let mut panel = crate::studio::card(colors)
+        .flex_shrink_0()
+        .child(crate::studio::section_title(
+            language.text(TextKey::MemoryCompareRecordingHistory),
+            colors,
+        ))
+        .child(
+            crate::studio::compact_text_button(
+                "memory-live-list",
+                language.text(TextKey::MemoryCompareSavedRecordings),
+                ready,
+                false,
+                colors,
+            )
+            .on_click(cx.listener(|this, _, _, cx| this.memory_compare_list_recordings(cx))),
+        );
+    if archive.recent.is_empty() {
+        panel = panel.child(crate::studio::supporting(
+            language.text(TextKey::MemoryCompareNoRecordings),
+            colors,
+        ));
     }
     for metadata in &archive.recent {
         let id = metadata.id.clone();
@@ -740,15 +767,17 @@ mod tests {
             .split("#[cfg(test)]")
             .next()
             .unwrap();
-        let (recording_controls, summary) = source
+        let (recording_controls, history_and_summary) = source
             .split_once("pub(super) fn controls(")
             .unwrap()
             .1
+            .split_once("pub(super) fn history_controls(")
+            .unwrap();
+        let (history_controls, summary) = history_and_summary
             .split_once("pub(super) fn full_summary(")
             .unwrap();
         assert!(summary.contains("let loaded = archive.loaded.as_ref()?"));
         for key in [
-            "MemoryCompareSavedRecordings",
             "MemoryCompareExportEvidence",
             "MemoryCompareRecordingBudget",
         ] {
@@ -765,9 +794,63 @@ mod tests {
         ] {
             assert!(summary.contains(key));
             assert!(!recording_controls.contains(key));
+            assert!(!history_controls.contains(key));
         }
-        assert!(recording_controls.contains("this.memory_compare_reopen(id.clone(), cx)"));
+        assert!(history_controls.contains("this.memory_compare_reopen(id.clone(), cx)"));
+        assert!(!recording_controls.contains("this.memory_compare_reopen(id.clone(), cx)"));
         assert!(!summary.contains("this.memory_compare_reopen(id.clone(), cx)"));
+    }
+
+    #[::core::prelude::v1::test]
+    fn memory_capture_current_and_history_controls_are_exclusive() {
+        let source = include_str!("archive.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap();
+        let (current, remaining) = source
+            .split_once("pub(super) fn controls(")
+            .unwrap()
+            .1
+            .split_once("pub(super) fn history_controls(")
+            .unwrap();
+        let history = remaining
+            .split_once("pub(super) fn full_summary(")
+            .unwrap()
+            .0;
+        for marker in [
+            "MemoryCompareCurrentRecording",
+            "Input::new(input).disabled(archive.busy)",
+            ".w(px(340.))",
+            "MemoryCompareRecordingBusy",
+            "MemoryCompareRecordingBudget",
+            "MemoryCompareRecordingId",
+            "&archive.current_id",
+            "&archive.error",
+            "MemoryCompareExportEvidence",
+            "this.memory_compare_export_evidence(cx)",
+        ] {
+            assert_eq!(current.matches(marker).count(), 1, "{marker}");
+            assert!(!history.contains(marker), "{marker}");
+        }
+        for marker in [
+            "MemoryCompareRecordingHistory",
+            "MemoryCompareSavedRecordings",
+            "MemoryCompareNoRecordings",
+            "archive.recent.is_empty()",
+            "for metadata in &archive.recent",
+            "this.memory_compare_list_recordings(cx)",
+            "this.memory_compare_reopen(id.clone(), cx)",
+        ] {
+            assert_eq!(history.matches(marker).count(), 1, "{marker}");
+            assert!(!current.contains(marker), "{marker}");
+        }
+        for controls in [current, history] {
+            assert!(controls.contains("!archive.busy && !workspace.memory_compare.running()"));
+            assert_eq!(controls.matches("crate::studio::card(colors)").count(), 1);
+        }
+        assert!(current.contains("ready && archive.loaded.is_some() && !workspace.export_busy"));
+        assert!(history.contains("metadata.scenario, metadata.id"));
+        assert!(history.contains("ready,\n                false,"));
     }
 
     fn process() -> DiagnosisProcess {

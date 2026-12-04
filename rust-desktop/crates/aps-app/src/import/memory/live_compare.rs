@@ -3,6 +3,7 @@ mod analysis;
 mod app_info;
 mod archive;
 mod axis;
+mod detail;
 mod favorites;
 mod handoff;
 pub(super) mod meminfo;
