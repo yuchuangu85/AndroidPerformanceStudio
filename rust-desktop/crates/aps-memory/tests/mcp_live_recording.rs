@@ -2,8 +2,8 @@
 use aps_memory::{
     diagnosis::DiagnosisProcess,
     live_recording::{
-        self, MetricKey, MetricSection, MetricUnit, MetricValue, RecordedSample, RecordingMetadata,
-        RecordingState, RecordingTarget, RecordingWriter,
+        self, ApplicationInfo, MetricKey, MetricSection, MetricUnit, MetricValue, RecordedSample,
+        RecordingMetadata, RecordingState, RecordingTarget, RecordingWriter,
     },
 };
 use aps_platform::TempWorkspace;
@@ -37,6 +37,11 @@ fn fixture(root: &Path) {
                 pid: 42,
                 process_name: process.process_name.clone(),
                 package_name: process.package_name.clone(),
+                app_info: Some(ApplicationInfo {
+                    observed_unix_ms: 1_700_000_000_000,
+                    version_name: Some("private-version-9.9.9".into()),
+                    ..Default::default()
+                }),
             }],
         },
     )
@@ -140,6 +145,7 @@ fn live_stdio_is_frozen_empty_args_only_and_matches_the_shared_projection() {
             "private scene",
             "private raw meminfo",
             "private handset",
+            "private-version-9.9.9",
             root.to_str().unwrap(),
         ] {
             assert!(!response.to_string().contains(secret), "leaked {secret}");

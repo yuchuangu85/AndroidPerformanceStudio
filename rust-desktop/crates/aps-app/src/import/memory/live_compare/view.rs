@@ -100,6 +100,7 @@ struct DevicePicker {
 struct ReportControls {
     chose_section: bool,
     showing_notes: bool,
+    showing_app_info: bool,
     raw_target: Option<usize>,
 }
 
@@ -128,6 +129,8 @@ impl ImportWorkspace {
             |_, _| ReportControls::default(),
         );
         let showing_notes = controls.read(cx).showing_notes;
+        let showing_app_info = controls.read(cx).showing_app_info;
+        let showing_metrics = !showing_notes && !showing_app_info;
         let mut actions = div()
             .flex()
             .flex_wrap()
@@ -195,6 +198,8 @@ impl ImportWorkspace {
                 "memory-compare-content",
                 if showing_notes {
                     SECTIONS.len()
+                } else if showing_app_info {
+                    SECTIONS.len() + 1
                 } else {
                     state.section as usize
                 },
@@ -230,15 +235,15 @@ impl ImportWorkspace {
         };
         let show_overview = section != MetricSection::Detail;
         let archive_controls = super::archive::controls(self, section, &scenario, colors, cx);
-        content = content.when(!showing_notes && show_overview, |content| {
+        content = content.when(showing_metrics && show_overview, |content| {
             content.child(archive_controls)
         });
-        if !showing_notes && let Some(error) = &state.discovery_error {
+        if showing_metrics && let Some(error) = &state.discovery_error {
             content = content.child(studio::card(colors).flex_shrink_0().child(error_text(
                 language.format(TextKey::MemoryCompareRefreshFailed, &[("error", error)]),
                 colors,
             )));
-        } else if !showing_notes && state.devices.is_empty() {
+        } else if showing_metrics && state.devices.is_empty() {
             let message = if state.discovering {
                 TextKey::MemoryCompareRefreshing
             } else {
@@ -251,7 +256,7 @@ impl ImportWorkspace {
             );
         }
 
-        if !showing_notes
+        if showing_metrics
             && show_overview
             && let Some(session) = &state.session
         {
@@ -304,13 +309,14 @@ impl ImportWorkspace {
                         studio::tab_button(
                             ("memory-compare-section", index),
                             language.text(key),
-                            !showing_notes && section == candidate,
+                            showing_metrics && section == candidate,
                             colors,
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
                             controls.update(cx, |controls, _| {
                                 controls.chose_section = true;
                                 controls.showing_notes = false;
+                                controls.showing_app_info = false;
                             });
                             this.memory_compare.section = candidate;
                             cx.notify();
@@ -320,13 +326,32 @@ impl ImportWorkspace {
             .child({
                 let controls = controls.clone();
                 studio::tab_button(
+                    "memory-compare-app-info",
+                    language.text(TextKey::MemoryCompareAppInfo),
+                    showing_app_info,
+                    colors,
+                )
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    controls.update(cx, |controls, _| {
+                        controls.showing_app_info = true;
+                        controls.showing_notes = false;
+                    });
+                    cx.notify();
+                }))
+            })
+            .child({
+                let controls = controls.clone();
+                studio::tab_button(
                     "memory-compare-notes",
                     language.text(TextKey::MemoryCompareNotes),
                     showing_notes,
                     colors,
                 )
                 .on_click(cx.listener(move |_, _, _, cx| {
-                    controls.update(cx, |controls, _| controls.showing_notes = true);
+                    controls.update(cx, |controls, _| {
+                        controls.showing_notes = true;
+                        controls.showing_app_info = false;
+                    });
                     cx.notify();
                 }))
             });
@@ -335,10 +360,10 @@ impl ImportWorkspace {
             .filter(|key| key.section == section)
             .filter(|key| !state.favorites_only || state.favorites.contains(*key))
             .collect();
-        if !showing_notes && let Some(error) = &state.favorites_error {
+        if showing_metrics && let Some(error) = &state.favorites_error {
             content = content.child(error_text(error.clone(), colors));
         }
-        if !showing_notes && let Some(session) = &state.session {
+        if showing_metrics && let Some(session) = &state.session {
             if show_overview {
                 content = content.child(analysis_controls(
                     session,
@@ -417,6 +442,14 @@ impl ImportWorkspace {
         if showing_notes {
             content = content.child(comparison_notes(selected_count, language, colors));
         }
+        if showing_app_info {
+            let series = state
+                .session
+                .as_ref()
+                .map(|session| session.series.as_slice())
+                .unwrap_or_default();
+            content = content.child(application_info(series, language, colors));
+        }
         studio::page_fill(colors)
             .child(actions)
             .when_some(state.session.as_ref(), |page, session| {
@@ -426,6 +459,39 @@ impl ImportWorkspace {
             .child(content)
             .into_any_element()
     }
+}
+
+fn application_info(series: &[Series], language: Language, colors: &StudioColors) -> Div {
+    let mut panel = studio::card(colors)
+        .min_w_0()
+        .flex_shrink_0()
+        .child(studio::section_title(
+            language.text(TextKey::MemoryCompareAppInfo),
+            colors,
+        ))
+        .child(studio::supporting(
+            language.text(TextKey::MemoryCompareAppInfoNote),
+            colors,
+        ));
+    if series.is_empty() {
+        panel = panel.child(studio::supporting(
+            language.text(TextKey::MemoryCompareAppInfoEmpty),
+            colors,
+        ));
+    } else {
+        let rows = super::app_info::comparison_rows(series, language)
+            .into_iter()
+            .map(|(key, values)| (language.text(key).to_owned(), values))
+            .collect();
+        panel = panel.child(comparison_table(
+            "memory-compare-app-info-table".into(),
+            series,
+            rows,
+            language,
+            colors,
+        ));
+    }
+    panel
 }
 
 fn comparison_notes(selected_count: usize, language: Language, colors: &StudioColors) -> Div {
@@ -2265,7 +2331,7 @@ mod tests {
             .unwrap();
         let workspace = source.split_once("fn comparison_notes(").unwrap().0;
         assert!(workspace.contains("let show_overview = section != MetricSection::Detail"));
-        assert!(workspace.contains("!showing_notes && show_overview"));
+        assert!(workspace.contains("showing_metrics && show_overview"));
         let controls = workspace.split_once("if show_overview {").unwrap().1;
         assert!(
             controls.starts_with("\n                content = content.child(analysis_controls(")
@@ -2429,7 +2495,7 @@ mod tests {
     }
 
     #[::core::prelude::v1::test]
-    fn explanations_only_render_in_the_notes_tab_after_budget() {
+    fn app_info_is_after_budget_and_before_the_explanations_tab() {
         let source = include_str!("view.rs")
             .split("#[cfg(test)]")
             .next()
@@ -2461,10 +2527,24 @@ mod tests {
             .unwrap()
             .0;
         assert_eq!(SECTIONS.last().unwrap().0, MetricSection::Budget);
-        assert!(tabs.find("SECTIONS").unwrap() < tabs.find("\"memory-compare-notes\"").unwrap());
-        assert!(tabs.contains("!showing_notes && section == candidate"));
+        let app_info = tabs.find("\"memory-compare-app-info\"").unwrap();
+        assert!(tabs.find("SECTIONS").unwrap() < app_info);
+        assert!(app_info < tabs.find("\"memory-compare-notes\"").unwrap());
+        assert!(tabs.contains("showing_metrics && section == candidate"));
+        assert!(tabs.contains("controls.showing_app_info = true"));
+        assert!(tabs.contains("controls.showing_app_info = false"));
         assert!(tabs.contains("controls.showing_notes = false"));
         assert!(tabs.contains("controls.showing_notes = true"));
+        assert!(workspace.contains("let showing_metrics = !showing_notes && !showing_app_info"));
+        assert!(workspace.contains("if showing_app_info {"));
+        assert_eq!(
+            Language::SimplifiedChinese.text(TextKey::MemoryCompareAppInfo),
+            "应用信息"
+        );
+        assert_eq!(
+            Language::English.text(TextKey::MemoryCompareAppInfo),
+            "App info"
+        );
         assert_eq!(
             Language::SimplifiedChinese.text(TextKey::MemoryCompareNotes),
             "说明"

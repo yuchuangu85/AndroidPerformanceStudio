@@ -6,6 +6,7 @@
 mod client;
 mod locator;
 mod model;
+mod package;
 
 pub use client::AdbClient;
 pub use locator::{AdbLocation, AdbLocationSource, AdbLocator};
@@ -15,6 +16,8 @@ pub use model::{
     parse_properties, validate_serial,
 };
 
+pub use package::{AndroidPackageDetails, parse_package_details};
+
 use aps_platform::ProcessError;
 use std::fmt;
 
@@ -23,6 +26,7 @@ pub enum AdbError {
     NotFound,
     ExplicitExecutableInvalid,
     InvalidSerial,
+    InvalidPackageName,
     Process(ProcessError),
     CommandFailed(Option<i32>),
     MalformedOutput(&'static str),
@@ -38,6 +42,7 @@ impl fmt::Display for AdbError {
                 f.write_str("The configured ADB path is not a usable executable")
             }
             Self::InvalidSerial => f.write_str("Invalid ADB device serial"),
+            Self::InvalidPackageName => f.write_str("Invalid Android package name"),
             Self::Process(error) => write!(f, "ADB: {error}"),
             Self::CommandFailed(code) => write!(f, "ADB command failed (exit {code:?})"),
             Self::MalformedOutput(message) => write!(f, "Invalid ADB output: {message}"),

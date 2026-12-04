@@ -105,7 +105,8 @@ fn render(
     }
     write!(
         html,
-        r##"<a id="nav-notes" href="#notes">{}</a><a id="nav-raw" href="#raw">{raw}</a></nav><main class="report-content" id="report-content" tabindex="0"><header><h1>{}</h1><dl><dt>{}</dt><dd>{}</dd></dl></header>"##,
+        r##"<a id="nav-app-info" href="#app-info">{}</a><a id="nav-notes" href="#notes">{}</a><a id="nav-raw" href="#raw">{raw}</a></nav><main class="report-content" id="report-content" tabindex="0"><header><h1>{}</h1><dl><dt>{}</dt><dd>{}</dd></dl></header>"##,
+        Esc(language.text(TextKey::MemoryCompareAppInfo)),
         Esc(language.text(TextKey::MemoryCompareNotes)),
         title,
         Esc(language.text(TextKey::MemoryCompareReportSessionId)),
@@ -190,6 +191,7 @@ fn render(
         }
         html.write_str("</section>")?;
     }
+    render_app_info(html, session, language)?;
     write!(
         html,
         "<section id=\"notes\" class=\"report-panel\"><h2>{}</h2><article class=\"notes-card\"><ol>",
@@ -358,6 +360,21 @@ fn render_overall(html: &mut BoundedHtml, session: &Session, language: Language)
         )?;
     }
     comparison_end(html)
+}
+
+fn render_app_info(html: &mut BoundedHtml, session: &Session, language: Language) -> fmt::Result {
+    write!(
+        html,
+        "<section id=\"app-info\" class=\"report-panel\"><h2>{}</h2><p>{}</p>",
+        Esc(language.text(TextKey::MemoryCompareAppInfo)),
+        Esc(language.text(TextKey::MemoryCompareAppInfoNote))
+    )?;
+    comparison_start(html, session, "app-info-comparison", language)?;
+    for (label, values) in super::app_info::comparison_rows(&session.series, language) {
+        comparison_row(html, language.text(label), values.into_iter().map(Some))?;
+    }
+    comparison_end(html)?;
+    html.write_str("</section>")
 }
 
 fn render_devices(html: &mut BoundedHtml, session: &Session, language: Language) -> fmt::Result {
@@ -1103,7 +1120,7 @@ const CSS: &str = r#"
 .report-shell{display:grid;grid-template-columns:220px minmax(0,1fr);grid-template-rows:minmax(0,1fr) 32px;height:100vh;height:100dvh;overflow:hidden}.report-nav{grid-row:1/-1;height:100%;overflow:hidden;display:flex;flex-direction:column;gap:6px;padding:24px 12px;border-right:1px solid #dbe3ef;background:#f4f4f5}.report-nav a{display:block;color:#174eb2;text-decoration:none;padding:12px;border-radius:6px;line-height:1.4}.report-nav a:hover{background:#dfe8f6}.report-nav a:focus-visible{outline:2px solid #174eb2;outline-offset:-2px}.report-content{min-width:0;min-height:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;padding:clamp(12px,2vw,28px)}.report-status{grid-column:2;min-width:0;padding:7px 12px;border-top:1px solid #dbe3ef;background:#f4f4f5;font-size:12px;white-space:nowrap;overflow:auto}
 dl{display:flex;flex-wrap:wrap;gap:8px 14px}dt,small{color:#475569}dd{margin:0 16px 0 0;font-weight:600}
 .report-panel{display:none}.report-content:not(:has(.report-panel:target)) #summary{display:block}.report-content:has(.report-panel:target) .report-panel{display:none}.report-content:has(.report-panel:target) .report-panel:target{display:block}
-body:not(:has(.report-panel:target)) #nav-summary,body:has(#summary:target) #nav-summary,body:has(#detail:target) #nav-detail,body:has(#objects:target) #nav-objects,body:has(#sql:target) #nav-sql,body:has(#budget:target) #nav-budget,body:has(#notes:target) #nav-notes,body:has(#raw:target) #nav-raw{background:#d6e4fc;color:#123c80;font-weight:600}
+body:not(:has(.report-panel:target)) #nav-summary,body:has(#summary:target) #nav-summary,body:has(#detail:target) #nav-detail,body:has(#objects:target) #nav-objects,body:has(#sql:target) #nav-sql,body:has(#budget:target) #nav-budget,body:has(#app-info:target) #nav-app-info,body:has(#notes:target) #nav-notes,body:has(#raw:target) #nav-raw{background:#d6e4fc;color:#123c80;font-weight:600}
 @media(max-width:700px){.report-shell{grid-template-columns:140px minmax(0,1fr)}.report-nav{padding:12px 6px}.report-nav a{padding:8px 6px;font-size:12px}}@media(max-height:480px){.report-nav{padding-top:8px;gap:2px}.report-nav a{padding-top:4px;padding-bottom:4px}}
 @media print{html,body{height:auto;overflow:visible}.report-shell{display:block;height:auto;overflow:visible}.report-nav{display:none}.report-content{overflow:visible}.report-content .report-panel,#summary,.report-content:has(.report-panel:target) .report-panel{display:block}}
 section,article,details{margin:16px 0}article,details,.table{background:white;border:1px solid #dbe3ef;border-radius:8px}article,details{padding:12px}article h3{margin:0}article .table{border:0}.table{overflow:auto}.metric-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,var(--metric-min-width)),1fr));gap:16px;align-items:start}.metric-grid article{min-width:0;margin:0}.objects-table{margin-top:16px}
@@ -1341,18 +1358,18 @@ mod tests {
     }
 
     #[test]
-    fn report_navigation_is_fixed_and_switches_seven_ordered_independent_panels() {
+    fn report_navigation_is_fixed_and_switches_eight_ordered_independent_panels() {
         let html = render_html(&session(2), Duration::from_secs(10), Language::English).unwrap();
         assert!(html.contains("<div class=\"report-shell\">"));
         assert!(html.contains("<nav class=\"report-nav\""));
         assert!(
             html.contains("<main class=\"report-content\" id=\"report-content\" tabindex=\"0\">")
         );
-        assert_eq!(html.matches("class=\"report-panel\"").count(), 7);
+        assert_eq!(html.matches("class=\"report-panel\"").count(), 8);
         let mut previous_nav = 0;
         let mut previous_panel = 0;
         for id in [
-            "summary", "detail", "objects", "sql", "budget", "notes", "raw",
+            "summary", "detail", "objects", "sql", "budget", "app-info", "notes", "raw",
         ] {
             let nav = html
                 .find(&format!("id=\"nav-{id}\" href=\"#{id}\""))
@@ -1372,6 +1389,83 @@ mod tests {
         ));
         assert!(html.contains("overflow-y:auto;overflow-x:hidden"));
         assert!(!html.contains("<script>"));
+    }
+
+    #[test]
+    fn app_info_report_preserves_shared_columns_and_escapes_application_text() {
+        let mut session = session(2);
+        for (index, version) in ["1.0 <beta> & \"test\"", "2.0 'release'"]
+            .into_iter()
+            .enumerate()
+        {
+            session.series[index].app_info = Some(aps_memory::live_recording::ApplicationInfo {
+                observed_unix_ms: 1_700_000_000_000,
+                version_name: Some(version.into()),
+                version_code: None,
+                min_sdk: None,
+                target_sdk: None,
+                debuggable: Some(false),
+                first_install_time: None,
+                last_update_time: None,
+                error: None,
+            });
+        }
+        for language in [Language::English, Language::SimplifiedChinese] {
+            let html = render_html(&session, Duration::from_secs(10), language).unwrap();
+            let app_info = panel(&html, "app-info");
+            assert_eq!(app_info.matches("class=\"device-name\"").count(), 2);
+            assert!(app_info.contains("1.0 &lt;beta&gt; &amp; &quot;test&quot;"));
+            assert!(app_info.contains(
+                "<td>1.0 &lt;beta&gt; &amp; &quot;test&quot;</td><td>2.0 &#39;release&#39;</td>"
+            ));
+            assert!(!app_info.contains("<beta>"));
+            assert!(app_info.contains(&format!(
+                "<p>{}</p>",
+                Esc(language.text(TextKey::MemoryCompareAppInfoNote))
+            )));
+            for (label, values) in
+                super::super::app_info::comparison_rows(&session.series, language)
+            {
+                let mut row = format!("<tr><th scope=\"row\">{}</th>", Esc(language.text(label)));
+                for value in values {
+                    write!(row, "<td>{}</td>", Esc(&value)).unwrap();
+                }
+                row.push_str("</tr>");
+                assert!(app_info.contains(&row), "missing application row: {row}");
+            }
+        }
+        session.series[0].app_info.as_mut().unwrap().version_name =
+            Some("&".repeat(MAX_EXPORT_BYTES / 3));
+        assert!(render_html(&session, Duration::from_secs(10), Language::English).is_err());
+    }
+
+    #[test]
+    fn app_info_report_keeps_localized_missing_values_for_each_device() {
+        let session = session(2);
+        for language in [Language::English, Language::SimplifiedChinese] {
+            let html = render_html(&session, Duration::from_secs(10), language).unwrap();
+            let app_info = panel(&html, "app-info");
+            let rows = super::super::app_info::comparison_rows(&session.series, language);
+            assert!(!rows.is_empty());
+            for (label, values) in rows {
+                assert_eq!(values.len(), 2);
+                assert!(values.iter().all(|value| !value.is_empty()));
+                let mut row = format!("<tr><th scope=\"row\">{}</th>", Esc(language.text(label)));
+                for value in values {
+                    write!(row, "<td>{}</td>", Esc(&value)).unwrap();
+                }
+                row.push_str("</tr>");
+                assert!(
+                    app_info.contains(&row),
+                    "missing localized application row: {row}"
+                );
+            }
+            assert!(app_info.contains(&format!(
+                "<td>{0}</td><td>{0}</td>",
+                Esc(language.text(TextKey::MemoryCompareUnavailable))
+            )));
+            assert!(!app_info.contains("<td>&mdash;</td>"));
+        }
     }
 
     #[test]

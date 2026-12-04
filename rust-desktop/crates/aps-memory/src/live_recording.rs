@@ -24,6 +24,9 @@ pub const MAX_MANIFEST_BYTES: usize = 4 * 1024 * 1024;
 const MAX_RECORDINGS: usize = 500;
 const MAX_EVIDENCE_BYTES: usize = 256 * 1024;
 const MAX_EVIDENCE_METRICS: usize = 256;
+const MAX_APP_INFO_TEXT: usize = 256;
+const MAX_APP_INFO_ERROR: usize = 4096;
+const MAX_UNIX_MS: u64 = 253_402_300_799_999;
 const HISTORY_MS: u64 = 120_000;
 const HISTORY_POINTS: usize = 121;
 const SCHEMA_VERSION: u32 = 1;
@@ -51,6 +54,19 @@ pub struct MetricKey {
     pub measure: String,
     pub unit: MetricUnit,
 }
+#[derive(Clone, Debug, Default, Deserialize, Serialize, PartialEq, Eq)]
+#[serde(deny_unknown_fields)]
+pub struct ApplicationInfo {
+    pub observed_unix_ms: u64,
+    pub version_name: Option<String>,
+    pub version_code: Option<u64>,
+    pub min_sdk: Option<String>,
+    pub target_sdk: Option<String>,
+    pub debuggable: Option<bool>,
+    pub first_install_time: Option<String>,
+    pub last_update_time: Option<String>,
+    pub error: Option<String>,
+}
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
 pub struct RecordingTarget {
@@ -59,6 +75,8 @@ pub struct RecordingTarget {
     pub pid: u32,
     pub process_name: String,
     pub package_name: String,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub app_info: Option<ApplicationInfo>,
 }
 #[derive(Clone, Debug, Deserialize, Serialize, PartialEq, Eq)]
 #[serde(deny_unknown_fields)]
@@ -671,6 +689,40 @@ fn validate_metadata(metadata: &RecordingMetadata) -> Result<(), String> {
             || !targets.insert((&target.serial, target.pid))
         {
             return Err("Invalid or duplicate live recording target".into());
+        }
+        if let Some(app_info) = &target.app_info {
+            validate_application_info(app_info)?;
+        }
+    }
+    Ok(())
+}
+fn validate_application_info(info: &ApplicationInfo) -> Result<(), String> {
+    if !(1..=MAX_UNIX_MS).contains(&info.observed_unix_ms) {
+        return Err("Invalid live recording application observation time".into());
+    }
+    for value in [
+        &info.version_name,
+        &info.min_sdk,
+        &info.target_sdk,
+        &info.first_install_time,
+        &info.last_update_time,
+    ]
+    .into_iter()
+    .flatten()
+    {
+        checked_text(value, MAX_APP_INFO_TEXT, false)?;
+    }
+    if let Some(error) = &info.error {
+        checked_text(error, MAX_APP_INFO_ERROR, false)?;
+        if info.version_name.is_some()
+            || info.version_code.is_some()
+            || info.min_sdk.is_some()
+            || info.target_sdk.is_some()
+            || info.debuggable.is_some()
+            || info.first_install_time.is_some()
+            || info.last_update_time.is_some()
+        {
+            return Err("Application info error cannot contain application data".into());
         }
     }
     Ok(())

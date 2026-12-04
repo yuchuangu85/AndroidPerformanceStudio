@@ -1,7 +1,8 @@
 use crate::{
-    AdbDevice, AdbError, AdbLocation, AndroidPackage, AndroidProcess, DeviceProperties,
-    DeviceSnapshot, TargetSnapshot, parse_devices, parse_packages, parse_processes,
-    parse_properties, validate_serial,
+    AdbDevice, AdbError, AdbLocation, AndroidPackage, AndroidPackageDetails, AndroidProcess,
+    DeviceProperties, DeviceSnapshot, TargetSnapshot, package::validate_package_name,
+    parse_devices, parse_package_details, parse_packages, parse_processes, parse_properties,
+    validate_serial,
 };
 use aps_platform::{CancellationToken, ProcessRequest, ProcessRunner};
 use std::time::Duration;
@@ -89,6 +90,23 @@ impl AdbClient {
         parse_packages(&output)
     }
 
+    /// Read-only installed-package observation, not process or APK-build identity.
+    pub fn package_details(
+        &self,
+        serial: &str,
+        package_name: &str,
+        cancellation: &CancellationToken,
+    ) -> Result<AndroidPackageDetails, AdbError> {
+        validate_serial(serial)?;
+        validate_package_name(package_name)?;
+        let output = self.run(
+            &["-s", serial, "shell", "dumpsys", "package", package_name],
+            4 * 1024 * 1024,
+            cancellation,
+        )?;
+        parse_package_details(&output, package_name)
+    }
+
     pub fn list_processes(
         &self,
         serial: &str,
@@ -160,5 +178,92 @@ impl AdbClient {
             return Err(AdbError::CommandFailed(output.status.code()));
         }
         String::from_utf8(output.stdout).map_err(|_| AdbError::MalformedOutput("expected UTF-8"))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::AdbLocationSource;
+
+    #[cfg(unix)]
+    #[test]
+    fn package_details_executes_bounded_read_only_command_and_honors_cancel() {
+        use std::os::unix::fs::PermissionsExt;
+        use std::sync::atomic::{AtomicU64, Ordering};
+        static NEXT: AtomicU64 = AtomicU64::new(0);
+        let path = std::env::temp_dir().join(format!(
+            "aps-package-adb-{}-{}",
+            std::process::id(),
+            NEXT.fetch_add(1, Ordering::Relaxed)
+        ));
+        struct Cleanup(std::path::PathBuf);
+        impl Drop for Cleanup {
+            fn drop(&mut self) {
+                let _ = std::fs::remove_file(&self.0);
+            }
+        }
+        let _cleanup = Cleanup(path.clone());
+        std::fs::write(&path, r#"#!/bin/sh
+[ "$#" -eq 6 ] && [ "$1" = '-s' ] && [ "$2" = 'emulator-5554' ] && [ "$3" = 'shell' ] && [ "$4" = 'dumpsys' ] && [ "$5" = 'package' ] || exit 91
+if [ "$6" = 'com.example.app' ]; then
+  printf 'Packages:\n  Package [com.example.app] (1):\n    versionCode=42 minSdk=26 targetSdk=35\n'
+elif [ "$6" = 'oversized' ]; then
+  dd if=/dev/zero bs=1048576 count=5 2>/dev/null
+else
+  exit 92
+fi
+"#).unwrap();
+        std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o700)).unwrap();
+        let client = AdbClient::new(AdbLocation {
+            executable: path,
+            source: AdbLocationSource::ExplicitExecutable,
+        });
+        let cancel = CancellationToken::new();
+        assert_eq!(
+            client
+                .package_details("emulator-5554", "com.example.app", &cancel)
+                .unwrap()
+                .version_code,
+            Some(42)
+        );
+        assert!(matches!(
+            client.package_details("emulator-5554", "oversized", &cancel),
+            Err(AdbError::Process(aps_platform::ProcessError::OutputLimit(
+                _
+            )))
+        ));
+        cancel.cancel();
+        assert!(matches!(
+            client.package_details("emulator-5554", "com.example.app", &cancel),
+            Err(AdbError::Process(aps_platform::ProcessError::Cancelled))
+        ));
+    }
+
+    #[test]
+    fn package_details_rejects_arguments_before_launch() {
+        let client = AdbClient::new(AdbLocation {
+            executable: "/nonexistent/adb-package-test".into(),
+            source: AdbLocationSource::ExplicitExecutable,
+        });
+        let cancel = CancellationToken::new();
+        for name in ["", "-x", "com.app;id", "com.app\n", "$(id)", "a b"] {
+            assert!(matches!(
+                client.package_details("emulator-5554", name, &cancel),
+                Err(AdbError::InvalidPackageName)
+            ));
+        }
+        assert!(matches!(
+            client.package_details("-s", "com.example.app", &cancel),
+            Err(AdbError::InvalidSerial)
+        ));
+        assert!(matches!(
+            client.package_details(&"a".repeat(1025), "com.example.app", &cancel),
+            Err(AdbError::InvalidSerial)
+        ));
+        assert!(matches!(
+            client.package_details("emulator-5554", &"a".repeat(257), &cancel),
+            Err(AdbError::InvalidPackageName)
+        ));
     }
 }

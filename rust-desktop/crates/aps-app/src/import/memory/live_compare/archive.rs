@@ -117,6 +117,11 @@ impl ImportWorkspace {
         if self.memory_compare.archive.busy || !self.diagnosis_handoff_ready() {
             return;
         }
+        if targets.is_empty() || targets.len() > record::MAX_TARGETS {
+            self.memory_compare.archive.error = Some("Invalid recording target count".into());
+            cx.notify();
+            return;
+        }
         let scenario = self
             .memory_compare
             .archive
@@ -126,7 +131,7 @@ impl ImportWorkspace {
             .filter(|text| !text.is_empty())
             .unwrap_or_else(|| "Live memory observation".into());
         let id = super::super::super::new_session_id();
-        let metadata = RecordingMetadata {
+        let mut metadata = RecordingMetadata {
             id: id.clone(),
             scenario,
             created_unix_ms: SystemTime::now()
@@ -143,20 +148,35 @@ impl ImportWorkspace {
                     pid: target.pid,
                     process_name: target.process_name.clone(),
                     package_name: target.package_name.clone(),
+                    app_info: None,
                 })
                 .collect(),
         };
         self.memory_compare.archive.busy = true;
         self.memory_compare.archive.error = None;
+        let probes: Vec<_> = targets
+            .iter()
+            .cloned()
+            .map(|target| {
+                let executable = executable.clone();
+                cx.background_executor()
+                    .spawn(async move { super::app_info::observe(&executable, &target) })
+            })
+            .collect();
         let task = cx.background_executor().spawn(async move {
-            RecordingWriter::create(&root()?, metadata).map(|writer| Arc::new(Mutex::new(writer)))
+            let app_infos = futures::future::join_all(probes).await;
+            for (target, info) in metadata.targets.iter_mut().zip(&app_infos) {
+                target.app_info = Some(info.clone());
+            }
+            RecordingWriter::create(&root()?, metadata)
+                .map(|writer| (Arc::new(Mutex::new(writer)), app_infos))
         });
         cx.spawn(async move |this, cx| {
             let result = task.await;
             let _ = this.update(cx, |this, cx| {
                 this.memory_compare.archive.busy = false;
                 match result {
-                    Ok(writer) => {
+                    Ok((writer, app_infos)) => {
                         if !this.diagnosis_handoff_ready() {
                             this.memory_compare.archive.error = Some("Another memory operation started before recording was ready; refresh saved recordings to inspect the empty interrupted prefix.".into());
                             cx.notify();
@@ -166,7 +186,7 @@ impl ImportWorkspace {
                         this.memory_compare.archive.current_id = Some(id);
                         this.memory_compare.archive.loaded = None;
                         this.memory_compare.archive.summary_page = 0;
-                        this.memory_compare_begin(executable, targets, writer, cx);
+                        this.memory_compare_begin(executable, targets, app_infos, writer, cx);
                     }
                     Err(error) => this.memory_compare.archive.error = Some(error),
                 }
@@ -442,6 +462,7 @@ fn reopen_projection(loaded: &LoadedRecording, id: u64) -> Session {
                 process_name: target.process_name.clone(),
                 package_name: target.package_name.clone(),
             });
+            series.app_info = target.app_info.clone();
             series.identity = history.process.clone();
             series.ended = history.ended;
             for row in &history.samples {
@@ -769,6 +790,7 @@ mod tests {
                         pid: 42,
                         process_name: process().process_name,
                         package_name: process().package_name,
+                        app_info: None,
                     }],
                 },
             )
@@ -839,6 +861,92 @@ mod tests {
         );
         assert_eq!(projection.analysis.mode, analysis::DisplayMode::Absolute);
         assert_eq!(projection.latest_elapsed(), Duration::from_secs(260));
+    }
+
+    #[::core::prelude::v1::test]
+    fn reopened_application_info_keeps_the_recorded_version_in_offline_reports() {
+        let temp = aps_platform::TempWorkspace::create(&std::env::temp_dir()).unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let template = setup(&root);
+        let mut metadata = template.lock().unwrap().metadata().clone();
+        metadata.id = "app-info".into();
+        let expected = record::ApplicationInfo {
+            observed_unix_ms: 1_000,
+            version_name: Some("1.2.3 recorded".into()),
+            version_code: Some(4_294_967_300),
+            ..Default::default()
+        };
+        metadata.targets[0].app_info = Some(expected.clone());
+        let mut writer = RecordingWriter::create(&root, metadata).unwrap();
+        writer.finish(RecordingState::Completed, 0).unwrap();
+        let loaded = record::load(&root, "app-info").unwrap();
+        let projection = reopen_projection(&loaded, 1);
+        assert_eq!(projection.series[0].app_info.as_ref(), Some(&expected));
+        let html = super::super::report::render_html(
+            &projection,
+            Duration::ZERO,
+            aps_ui_foundation::Language::English,
+        )
+        .unwrap();
+        assert!(html.contains("<td>1.2.3 recorded</td>"));
+        assert!(html.contains("<td>4294967300</td>"));
+        let old = record::load(&root, "synthetic").unwrap();
+        assert!(reopen_projection(&old, 2).series[0].app_info.is_none());
+    }
+
+    #[::core::prelude::v1::test]
+    fn application_metadata_errors_do_not_block_recording_and_remain_distinct_offline() {
+        let temp = aps_platform::TempWorkspace::create(&std::env::temp_dir()).unwrap();
+        let root = temp.path().canonicalize().unwrap();
+        let template = setup(&root);
+        let metadata = template.lock().unwrap().metadata().clone();
+        for (index, error) in [
+            aps_adb::AdbError::Process(aps_platform::ProcessError::Timeout),
+            aps_adb::AdbError::CommandFailed(Some(1)),
+            aps_adb::AdbError::MalformedOutput("ambiguous package header"),
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            let error = error.to_string();
+            let mut metadata = metadata.clone();
+            metadata.id = format!("metadata-error-{index}");
+            let id = metadata.id.clone();
+            metadata.targets[0].app_info = Some(record::ApplicationInfo {
+                observed_unix_ms: 1_000,
+                error: Some(error.clone()),
+                ..Default::default()
+            });
+            let writer = Arc::new(Mutex::new(
+                RecordingWriter::create(&root, metadata).unwrap(),
+            ));
+            append_observation(&writer, 0, &successful(0), &CancellationToken::new()).unwrap();
+            writer
+                .lock()
+                .unwrap()
+                .finish(RecordingState::Completed, 1_000)
+                .unwrap();
+            let loaded = record::load(&root, &id).unwrap();
+            assert_eq!(loaded.summary.targets[0].attempts, 1);
+            let projection = reopen_projection(&loaded, index as u64);
+            assert_eq!(
+                projection.series[0]
+                    .app_info
+                    .as_ref()
+                    .unwrap()
+                    .error
+                    .as_ref(),
+                Some(&error)
+            );
+            let html = super::super::report::render_html(
+                &projection,
+                Duration::from_secs(1),
+                aps_ui_foundation::Language::English,
+            )
+            .unwrap();
+            assert!(html.contains(&format!("Unavailable: {error}")));
+            assert!(projection.series[0].current_value(&metric()).is_some());
+        }
     }
 
     #[::core::prelude::v1::test]

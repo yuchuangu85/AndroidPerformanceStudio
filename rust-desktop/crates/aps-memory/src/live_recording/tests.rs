@@ -16,6 +16,7 @@ fn metadata(id: &str) -> RecordingMetadata {
             pid: 42,
             process_name: "com.private".into(),
             package_name: "com.private".into(),
+            app_info: None,
         }],
     }
 }
@@ -58,6 +59,179 @@ fn rewrite_manifest(dir: &Path, edit: impl FnOnce(&mut Value)) {
     let mut value: Value = serde_json::from_slice(&fs::read(&path).unwrap()).unwrap();
     edit(&mut value);
     fs::write(path, serde_json::to_vec(&value).unwrap()).unwrap();
+}
+
+fn application_info() -> ApplicationInfo {
+    ApplicationInfo {
+        observed_unix_ms: 1_700_000_000_000,
+        version_name: Some("private-version-1.2.3".into()),
+        version_code: Some(123),
+        min_sdk: Some("26".into()),
+        target_sdk: Some("VanillaIceCream".into()),
+        debuggable: Some(false),
+        first_install_time: Some("2024-01-02 03:04:05".into()),
+        last_update_time: Some("2024-02-03 04:05:06".into()),
+        error: None,
+    }
+}
+
+#[test]
+fn application_info_persists_on_reopen_and_catalog_with_error_only_supported() {
+    let temp = root();
+    let root = temp.path().join("recordings");
+    for (id, info) in [
+        ("app-info", application_info()),
+        (
+            "app-error",
+            ApplicationInfo {
+                observed_unix_ms: 1,
+                error: Some("Package query unavailable".into()),
+                ..Default::default()
+            },
+        ),
+    ] {
+        let mut expected = metadata(id);
+        expected.targets[0].app_info = Some(info);
+        let mut writer = RecordingWriter::create(&root, expected.clone()).unwrap();
+        writer.append(sample(0, 1)).unwrap();
+        writer.finish(RecordingState::Completed, 100).unwrap();
+        assert_eq!(load(&root, id).unwrap().metadata, expected);
+        assert!(list(&root).unwrap().contains(&expected));
+    }
+}
+
+#[test]
+fn old_v1_missing_application_info_keeps_none_and_exact_target_bytes() {
+    let bytes = br#"{"serial":"private-device","device_name":"private model","pid":42,"process_name":"com.private","package_name":"com.private"}"#;
+    let target: RecordingTarget = serde_json::from_slice(bytes).unwrap();
+    assert_eq!(target.app_info, None);
+    assert_eq!(serde_json::to_vec(&target).unwrap(), bytes);
+    let temp = root();
+    let root = temp.path().join("recordings");
+    let mut writer = RecordingWriter::create(&root, metadata("old")).unwrap();
+    writer.finish(RecordingState::Completed, 0).unwrap();
+    let before = fs::read(root.join("old/manifest.json")).unwrap();
+    let manifest: Manifest = serde_json::from_slice(&before).unwrap();
+    assert_eq!(manifest.schema_version, 1);
+    assert!(!String::from_utf8_lossy(&before).contains("app_info"));
+    assert_eq!(
+        load(&root, "old").unwrap().metadata.targets[0].app_info,
+        None
+    );
+    assert_eq!(serde_json::to_vec(&manifest).unwrap(), before);
+}
+
+#[test]
+fn application_info_validation_rejects_text_time_and_error_conflicts() {
+    let temp = root();
+    let root = temp.path().join("recordings");
+    let mut invalid = Vec::new();
+    for field in [
+        "version_name",
+        "min_sdk",
+        "target_sdk",
+        "first_install_time",
+        "last_update_time",
+        "error",
+    ] {
+        for value in [
+            "x".repeat(if field == "error" {
+                MAX_APP_INFO_ERROR + 1
+            } else {
+                MAX_APP_INFO_TEXT + 1
+            }),
+            "bad\u{0000}".into(),
+            "bad\ntext".into(),
+            String::new(),
+        ] {
+            let mut info = serde_json::to_value(ApplicationInfo {
+                observed_unix_ms: 1,
+                ..Default::default()
+            })
+            .unwrap();
+            info[field] = json!(value);
+            invalid.push(serde_json::from_value::<ApplicationInfo>(info).unwrap());
+        }
+    }
+    for observed_unix_ms in [0, MAX_UNIX_MS + 1, u64::MAX] {
+        invalid.push(ApplicationInfo {
+            observed_unix_ms,
+            ..Default::default()
+        });
+    }
+    for field in [
+        "version_name",
+        "version_code",
+        "min_sdk",
+        "target_sdk",
+        "debuggable",
+        "first_install_time",
+        "last_update_time",
+    ] {
+        let mut info = serde_json::to_value(ApplicationInfo {
+            observed_unix_ms: 1,
+            error: Some("failed".into()),
+            ..Default::default()
+        })
+        .unwrap();
+        info[field] = serde_json::to_value(application_info()).unwrap()[field].clone();
+        invalid.push(serde_json::from_value::<ApplicationInfo>(info).unwrap());
+    }
+    for info in invalid {
+        let mut metadata = metadata("invalid");
+        metadata.targets[0].app_info = Some(info.clone());
+        assert!(
+            RecordingWriter::create(&root, metadata).is_err(),
+            "{info:?}"
+        );
+    }
+    let mut unknown = serde_json::to_value(application_info()).unwrap();
+    unknown["unknown"] = json!(true);
+    assert!(serde_json::from_value::<ApplicationInfo>(unknown).is_err());
+
+    let mut writer = RecordingWriter::create(&root, metadata("tampered")).unwrap();
+    writer.finish(RecordingState::Completed, 0).unwrap();
+    rewrite_manifest(&root.join("tampered"), |manifest| {
+        manifest["metadata"]["targets"][0]["app_info"] = json!({"observed_unix_ms": 0});
+    });
+    assert!(load(&root, "tampered").is_err());
+    assert!(list(&root).is_err());
+}
+
+#[test]
+fn application_info_binds_content_digest_without_entering_minimized_evidence() {
+    let temp = root();
+    let root = temp.path().join("recordings");
+    let mut metadata = metadata("digest");
+    metadata.targets[0].app_info = Some(application_info());
+    let mut writer = RecordingWriter::create(&root, metadata).unwrap();
+    writer.append(sample(0, 1)).unwrap();
+    writer.finish(RecordingState::Completed, 100).unwrap();
+    let first = load(&root, "digest").unwrap();
+    let mut first_evidence = evidence(&first).unwrap();
+    rewrite_manifest(&root.join("digest"), |manifest| {
+        manifest["metadata"]["targets"][0]["app_info"]["version_code"] = json!(124);
+    });
+    let second = load(&root, "digest").unwrap();
+    let mut second_evidence = evidence(&second).unwrap();
+    assert_ne!(first.source_digest, second.source_digest);
+    assert_ne!(first_evidence["evidenceId"], second_evidence["evidenceId"]);
+    for secret in [
+        "private-version-1.2.3",
+        "VanillaIceCream",
+        "2024-01-02",
+        "private-device",
+        "com.private",
+        "app_info",
+        "version_code",
+    ] {
+        assert!(!first_evidence.to_string().contains(secret), "{secret}");
+    }
+    for value in [&mut first_evidence, &mut second_evidence] {
+        value.as_object_mut().unwrap().remove("sourceDigest");
+        value.as_object_mut().unwrap().remove("evidenceId");
+    }
+    assert_eq!(first_evidence, second_evidence);
 }
 
 #[test]

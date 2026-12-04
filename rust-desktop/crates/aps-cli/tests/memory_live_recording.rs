@@ -2,8 +2,8 @@
 use aps_memory::{
     diagnosis::DiagnosisProcess,
     live_recording::{
-        self, MetricKey, MetricSection, MetricUnit, MetricValue, RecordedSample, RecordingMetadata,
-        RecordingState, RecordingTarget, RecordingWriter,
+        self, ApplicationInfo, MetricKey, MetricSection, MetricUnit, MetricValue, RecordedSample,
+        RecordingMetadata, RecordingState, RecordingTarget, RecordingWriter,
     },
 };
 use serde_json::Value;
@@ -35,6 +35,11 @@ fn fixture(root: &Path) {
                 pid: process.pid,
                 process_name: process.process_name.clone(),
                 package_name: process.package_name.clone(),
+                app_info: Some(ApplicationInfo {
+                    observed_unix_ms: 1_700_000_000_000,
+                    version_name: Some("private-version-9.9.9".into()),
+                    ..Default::default()
+                }),
             }],
         },
     )
@@ -103,6 +108,7 @@ fn live_commands_share_verified_evidence_and_do_not_overwrite_or_disclose_source
             "private live scenario",
             "private live raw meminfo",
             "private handset",
+            "private-version-9.9.9",
             root.to_str().unwrap(),
         ] {
             assert!(!text.contains(secret), "leaked {secret}");

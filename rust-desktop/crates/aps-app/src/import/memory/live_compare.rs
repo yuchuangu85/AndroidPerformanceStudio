@@ -1,5 +1,6 @@
 //! One bounded, independent ADB sampling loop per selected Android device.
 mod analysis;
+mod app_info;
 mod archive;
 mod axis;
 mod favorites;
@@ -158,6 +159,7 @@ impl Session {
 #[derive(Clone)]
 struct Series {
     target: Target,
+    app_info: Option<aps_memory::live_recording::ApplicationInfo>,
     identity: Option<DiagnosisProcess>,
     ended: bool,
     baseline: Option<TimedSample>,
@@ -205,6 +207,7 @@ impl Series {
     fn new(target: Target) -> Self {
         Self {
             target,
+            app_info: None,
             identity: None,
             ended: false,
             baseline: None,
@@ -526,6 +529,7 @@ impl ImportWorkspace {
         &mut self,
         executable: PathBuf,
         targets: Vec<Target>,
+        app_infos: Vec<aps_memory::live_recording::ApplicationInfo>,
         recording: archive::RecordingHandle,
         cx: &mut Context<Self>,
     ) {
@@ -539,7 +543,16 @@ impl ImportWorkspace {
             started,
             stopped_at: None,
             cancel: cancel.clone(),
-            series: targets.iter().cloned().map(Series::new).collect(),
+            series: targets
+                .iter()
+                .cloned()
+                .zip(app_infos)
+                .map(|(target, app_info)| {
+                    let mut series = Series::new(target);
+                    series.app_info = Some(app_info);
+                    series
+                })
+                .collect(),
             analysis: analysis::AnalysisState::default(),
         });
         state.section = MetricSection::Summary;

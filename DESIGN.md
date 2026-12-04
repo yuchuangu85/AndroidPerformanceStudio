@@ -1413,13 +1413,22 @@ client (GPUI's default is a null client), so any provider request failed with
 - Refresh, Start comparison, Stop and Export HTML reuse the Memory navigation
   toolbar button component: 24px height and 11px supporting text, including its
   disabled and accent states. Keep their existing enablement and callbacks.
-- Place the Notes tab directly after Budget. Show the full introductory sampling
+- Place App info after Budget and Notes after App info. Show the full introductory sampling
   note, dynamic selected-device count, and metric/observation/timing notes only
   in Notes; do not keep these explanations permanently visible in the main view.
   Put all five notes in one shared card, numbered 1 through 5. Reserve a fixed
   number column so wrapped text aligns with the note text, not the number.
-  HTML also places Notes immediately after Budget with numbered notes; neither
+  HTML uses the same Budget / App info / Notes order with numbered notes; neither
   presentation changes serialized `MetricSection`.
+- App info freezes each target's installed-package metadata at recording start:
+  package/process/PID, device serial, version name and long version code, minimum
+  and target SDK, debuggable flag, package update time and observation time (UTC).
+  Reuse the device-column comparison table and English/Chinese resources.
+  Persist the bounded snapshot in the recording and restore it offline; show
+  unavailable for older recordings, missing fields and query failures. Query
+  off the UI thread once before sampling; metadata failure must not stop memory
+  observation. Installed-package metadata is not running-process build proof;
+  do not merge per-user install times or replace saved versions with live values.
 - Color device names distinctly even before sampling begins. After sampling,
   each device name uses the same color as its corresponding series.
   Live UI device display titles show only the model, such as T702W, without a
@@ -1470,8 +1479,8 @@ client (GPUI's default is a null client), so any provider request failed with
 - Export HTML snapshots the retained history at click time, even during a run.
   The offline report includes all recorded metric groups, regardless of the
   active tab, with the same per-device colors and gaps for unavailable points.
-  The HTML report uses a fixed, non-scrolling seven-item left navigation in order:
-  Summary, Detail, Objects, SQL, Budget, Notes, Raw, and an
+  The HTML report uses a fixed, non-scrolling eight-item left navigation in order:
+  Summary, Detail, Objects, SQL, Budget, AppInfo, Notes, Raw, and an
   independently vertically scrollable right content pane. Navigation selects a
   single section, defaults to App Summary and supports keyboard/hash navigation.
   The common Total PSS/RSS/Swap PSS table uses Name plus one column per device.
@@ -1559,7 +1568,7 @@ client (GPUI's default is a null client), so any provider request failed with
   device minus the other, in one standard metric's original unit. Require
   compatible semantics and a conservative 1.5-second observation-age, duration
   and start/end-skew gate. Vendor labels alone do not establish comparability.
-- The offline HTML uses the seven-section navigation above and preserves escaping,
+- The offline HTML uses the eight-section navigation above and preserves escaping,
   a no-script CSP and the bounded 4 MiB export limit. Freeze baseline/display/
   cursor/selection plus complete retained history and P0 audit errors; retain
   full bound identities and bounded raw meminfo previews, while the session keeps
