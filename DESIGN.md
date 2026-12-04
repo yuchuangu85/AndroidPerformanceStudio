@@ -1403,12 +1403,29 @@ client (GPUI's default is a null client), so any provider request failed with
 
 ### Live Memory Comparison (2026-11-25)
 
-- Device/process selector groups share an equal-width horizontal row. Preserve
-  an independent process picker and status for each device; allow horizontal
-  scrolling with a 300px minimum group width instead of stacking device groups.
-- Keep the introductory sampling note after the refresh/start/stop/export
-  buttons in the same vertically centered wrapping row, not a separate header
-  or description row. Preserve the full note; wrap when space is insufficient.
+- Device/process selector groups follow Export HTML directly in the command
+  toolbar, separated from the preceding actions by a theme-owned vertical rule
+  attached to the first device group. Keep equal fixed-width 420px groups with
+  wider device-name space and compact
+  fixed 180px process pickers, independent selection and per-device status.
+  Wrap complete groups onto the next toolbar line when space is insufficient;
+  do not reserve a separate device-selection card in the scrollable content.
+- Place the Notes tab directly after Budget. Show the full introductory sampling
+  note, dynamic selected-device count, and metric/observation/timing notes only
+  in Notes; do not keep these explanations permanently visible in the main view.
+  Put all five notes in one shared card, numbered 1 through 5. Reserve a fixed
+  number column so wrapped text aligns with the note text, not the number.
+  Notes is a UI-only tab: it does not change serialized `MetricSection` or the
+  HTML report.
+- Color device names distinctly even before sampling begins. After sampling,
+  each device name uses the same color as its corresponding series.
+- Below the sampling-state card, arrange device-status cards in equal-width
+  pairs: two devices each use half the available row width. A single device
+  uses the full row; further devices continue in paired rows. Keep device
+  identity, latest attempt, errors and raw preview in their own card. Put Show
+  dump, Copy full dump and Freeze and start linked diagnosis, in that order,
+  in the corresponding card footer, not beside the title or outside the card.
+  Stretch paired cards to the same height and keep their footers bottom-aligned.
 - In the Memory workspace, **Live Compare** is a separate mode from HPROF and
   snapshot diff. Each online device has its own searchable process selector;
   selections do not change the application-wide title-bar target.
@@ -1470,6 +1487,15 @@ client (GPUI's default is a null client), so any provider request failed with
   their sums, preserve unknown vendor rows and expose signed accounting gaps.
   Never invent a balancing category or add these views together. Rank Top 5
   positive baseline growth separately in each view.
+- In the live UI, render each view's PSS share as a comparison table with
+  two-level headers: the first column holds category titles; each device has a
+  group header in its series color above PSS (M) and Share (%) columns. Include
+  reported Total PSS, original categories and the signed accounting difference.
+  Keep missing values unavailable rather than zero-filled; when reported Total
+  PSS is zero, shares are unavailable. Use local horizontal scrolling on narrow
+  windows. Keep Top 5 growth and its linked-diagnosis and follow-up investigation
+  actions outside this table. This UI change does not alter the HTML export
+  format.
 - Shared-cursor values use actual nearby attempts, never interpolation or a
   fallback across failures. Cross-device instantaneous difference means first
   device minus the other, in one standard metric's original unit. Require

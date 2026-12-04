@@ -92,6 +92,7 @@ struct DevicePicker {
 #[derive(Default)]
 struct ReportControls {
     chose_section: bool,
+    showing_notes: bool,
     raw_target: Option<usize>,
 }
 
@@ -108,7 +109,19 @@ impl ImportWorkspace {
         let running = state.running();
         let can_select = state.targets_editable();
         let selected_count = state.selected_targets().len();
-        let actions = div()
+        let controls = window.use_keyed_state(
+            (
+                "memory-compare-report-controls",
+                state
+                    .session
+                    .as_ref()
+                    .map_or(0, |session| session.id.wrapping_add(1)),
+            ),
+            cx,
+            |_, _| ReportControls::default(),
+        );
+        let showing_notes = controls.read(cx).showing_notes;
+        let mut actions = div()
             .flex()
             .flex_wrap()
             .items_center()
@@ -152,35 +165,47 @@ impl ImportWorkspace {
                     colors,
                 )
                 .on_click(cx.listener(|this, _, _, cx| this.memory_compare_export_html(cx))),
-            )
-            .child(
-                studio::supporting(language.text(TextKey::MemoryCompareIntro), colors)
-                    .flex_1()
-                    .min_w(px(240.)),
             );
+        for (index, row) in state.devices.iter().enumerate() {
+            let color = series_color(
+                device_color_index(&row.device.serial, index, state.session.as_ref()),
+                colors,
+            );
+            actions = actions.child(
+                device_row(row, Some(color), can_select, language, colors, window, cx)
+                    .w(px(420.))
+                    .max_w_full()
+                    .flex_shrink_0()
+                    .when(index == 0, |device| {
+                        device
+                            .border_l_1()
+                            .border_color(colors.border)
+                            .pl(px(metrics::COMPACT_PADDING))
+                    }),
+            );
+        }
         let mut content = div()
-            .id(("memory-compare-content", state.section as usize))
+            .id((
+                "memory-compare-content",
+                if showing_notes {
+                    SECTIONS.len()
+                } else {
+                    state.section as usize
+                },
+            ))
             .flex_1()
             .min_h_0()
             .overflow_y_scroll()
             .flex()
             .flex_col()
             .gap(px(metrics::CARD_GAP))
-            .child(archive_controls)
-            .children(
-                [
-                    TextKey::MemoryCompareObservationNote,
-                    TextKey::MemoryCompareTimingNote,
-                    TextKey::MemoryCompareMetricNote,
-                ]
-                .map(|key| studio::supporting(language.text(key), colors).flex_shrink_0()),
-            );
-        if let Some(error) = &state.discovery_error {
+            .when(!showing_notes, |content| content.child(archive_controls));
+        if !showing_notes && let Some(error) = &state.discovery_error {
             content = content.child(studio::card(colors).flex_shrink_0().child(error_text(
                 language.format(TextKey::MemoryCompareRefreshFailed, &[("error", error)]),
                 colors,
             )));
-        } else if state.devices.is_empty() {
+        } else if !showing_notes && state.devices.is_empty() {
             let message = if state.discovering {
                 TextKey::MemoryCompareRefreshing
             } else {
@@ -192,41 +217,6 @@ impl ImportWorkspace {
                     .child(studio::supporting(language.text(message), colors)),
             );
         }
-        if !state.devices.is_empty() {
-            let mut devices = studio::card(colors).flex_shrink_0();
-            if !running {
-                devices = devices.child(studio::supporting(
-                    language.text(TextKey::MemoryCompareChooseTargets),
-                    colors,
-                ));
-            }
-            let mut targets = div()
-                .id("memory-compare-targets")
-                .w_full()
-                .flex()
-                .items_start()
-                .gap(px(metrics::PANEL_GAP))
-                .overflow_x_scrollbar();
-            for row in &state.devices {
-                let color = state
-                    .session
-                    .as_ref()
-                    .and_then(|session| {
-                        session.series.iter().position(|series| {
-                            series.target.serial == row.device.serial
-                                && Some(series.target.pid) == row.selected
-                        })
-                    })
-                    .map(|index| series_color(index, colors));
-                targets = targets.child(
-                    device_row(row, color, can_select, language, colors, window, cx)
-                        .flex_1()
-                        .min_w(px(300.)),
-                );
-            }
-            content = content.child(devices.child(targets));
-        }
-
         let elapsed = state
             .session
             .as_ref()
@@ -242,17 +232,6 @@ impl ImportWorkspace {
             .filter_map(|point| point.metrics.as_ref())
             .flat_map(|metrics| metrics.keys())
             .collect();
-        let controls = window.use_keyed_state(
-            (
-                "memory-compare-report-controls",
-                state
-                    .session
-                    .as_ref()
-                    .map_or(0, |session| session.id.wrapping_add(1)),
-            ),
-            cx,
-            |_, _| ReportControls::default(),
-        );
         let section = if !controls.read(cx).chose_section
             && state.section == MetricSection::Summary
             && !keys.iter().any(|key| key.section == MetricSection::Summary)
@@ -262,7 +241,7 @@ impl ImportWorkspace {
             state.section
         };
 
-        if let Some(session) = &state.session {
+        if !showing_notes && let Some(session) = &state.session {
             content = content.child(
                 studio::card(colors)
                     .flex_shrink_0()
@@ -285,28 +264,39 @@ impl ImportWorkspace {
                         colors,
                     )),
             );
-            for (index, series) in session.series.iter().enumerate() {
-                content = content.child(series_card(
-                    session.id, elapsed, index, series, &controls, language, colors, cx,
-                ));
-                let id = session.id;
-                content = content.child(
-                    studio::compact_text_button(
-                        ("memory-live-diagnosis", index),
-                        language.text(TextKey::MemoryCompareEnterDiagnosis),
-                        !state.archive.busy
-                            && series.identity.is_some()
-                            && !series.ended
-                            && self.diagnosis_handoff_ready(),
-                        false,
-                        colors,
-                    )
-                    .on_click(cx.listener(move |this, _, _, cx| {
-                        if current_session(this, id) {
-                            this.memory_compare_handoff(index, None, cx);
-                        }
-                    })),
-                );
+            for (row_index, series_row) in session.series.chunks(2).enumerate() {
+                let mut row = div()
+                    .w_full()
+                    .flex()
+                    .items_stretch()
+                    .flex_shrink_0()
+                    .gap(px(metrics::CARD_GAP));
+                for (offset, series) in series_row.iter().enumerate() {
+                    let index = row_index * 2 + offset;
+                    let can_diagnose = !state.archive.busy
+                        && series.identity.is_some()
+                        && !series.ended
+                        && self.diagnosis_handoff_ready();
+                    row = row.child(
+                        series_card(
+                            session.id,
+                            elapsed,
+                            index,
+                            series,
+                            can_diagnose,
+                            &controls,
+                            language,
+                            colors,
+                            cx,
+                        )
+                        .flex_1()
+                        .min_w_0(),
+                    );
+                }
+                if session.series.len() > 1 && series_row.len() == 1 {
+                    row = row.child(div().flex_1().min_w_0());
+                }
+                content = content.child(row);
             }
         }
         let tabs = div()
@@ -323,25 +313,41 @@ impl ImportWorkspace {
                         studio::tab_button(
                             ("memory-compare-section", index),
                             language.text(key),
-                            section == candidate,
+                            !showing_notes && section == candidate,
                             colors,
                         )
                         .on_click(cx.listener(move |this, _, _, cx| {
-                            controls.update(cx, |controls, _| controls.chose_section = true);
+                            controls.update(cx, |controls, _| {
+                                controls.chose_section = true;
+                                controls.showing_notes = false;
+                            });
                             this.memory_compare.section = candidate;
                             cx.notify();
                         }))
                     }),
-            );
+            )
+            .child({
+                let controls = controls.clone();
+                studio::tab_button(
+                    "memory-compare-notes",
+                    language.text(TextKey::MemoryCompareNotes),
+                    showing_notes,
+                    colors,
+                )
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    controls.update(cx, |controls, _| controls.showing_notes = true);
+                    cx.notify();
+                }))
+            });
         let section_keys: Vec<_> = keys
             .into_iter()
             .filter(|key| key.section == section)
             .filter(|key| !state.favorites_only || state.favorites.contains(*key))
             .collect();
-        if let Some(error) = &state.favorites_error {
+        if !showing_notes && let Some(error) = &state.favorites_error {
             content = content.child(error_text(error.clone(), colors));
         }
-        if let Some(session) = &state.session {
+        if !showing_notes && let Some(session) = &state.session {
             content = content.child(analysis_controls(
                 session,
                 state.favorites_only,
@@ -415,24 +421,67 @@ impl ImportWorkspace {
                 }
             }
         }
+        if showing_notes {
+            content = content.child(comparison_notes(selected_count, language, colors));
+        }
         studio::page_fill(colors)
             .child(actions)
             .when_some(state.session.as_ref(), |page, session| {
                 page.child(overall_values(&session.series, language, colors))
             })
-            .when(!running, |page| {
-                page.child(studio::supporting(
-                    language.format(
-                        TextKey::MemoryCompareSelectedDevices,
-                        &[("count", &selected_count)],
-                    ),
-                    colors,
-                ))
-            })
             .child(tabs)
             .child(content)
             .into_any_element()
     }
+}
+
+fn comparison_notes(selected_count: usize, language: Language, colors: &StudioColors) -> Div {
+    studio::card(colors)
+        .flex_shrink_0()
+        .child(studio::section_title(
+            language.text(TextKey::MemoryCompareNotes),
+            colors,
+        ))
+        .children(
+            [
+                TextKey::MemoryCompareIntro,
+                TextKey::MemoryCompareSelectedDevices,
+                TextKey::MemoryCompareMetricNote,
+                TextKey::MemoryCompareObservationNote,
+                TextKey::MemoryCompareTimingNote,
+            ]
+            .into_iter()
+            .enumerate()
+            .map(|(index, key)| {
+                let text = if key == TextKey::MemoryCompareSelectedDevices {
+                    language.format(key, &[("count", &selected_count)])
+                } else {
+                    language.text(key).to_owned()
+                };
+                div()
+                    .flex()
+                    .items_start()
+                    .flex_shrink_0()
+                    .gap(px(metrics::PANEL_GAP))
+                    .child(
+                        studio::supporting(format!("{}.", index + 1), colors)
+                            .w(px(18.))
+                            .flex_shrink_0(),
+                    )
+                    .child(studio::supporting(text, colors).flex_1().min_w_0())
+            }),
+        )
+}
+
+fn device_color_index(serial: &str, device_index: usize, session: Option<&Session>) -> usize {
+    let Some(session) = session else {
+        return device_index;
+    };
+    session
+        .series
+        .iter()
+        .position(|series| series.target.serial == serial)
+        .unwrap_or(session.series.len() + device_index)
 }
 
 fn device_row(
@@ -520,11 +569,10 @@ fn device_row(
         });
     let controls = div()
         .flex()
-        .flex_wrap()
         .items_center()
         .gap(px(metrics::PANEL_GAP))
-        .child(label_swatch(label, color, colors))
-        .child(div().min_w(px(200.)).max_w(px(420.)).flex_1().child(picker));
+        .child(label_swatch(label, color, colors).flex_1())
+        .child(div().w(px(180.)).flex_shrink_0().child(picker));
     let status = if !row.device.is_online() {
         Some((
             language.format(
@@ -564,6 +612,7 @@ fn series_card(
     elapsed: Duration,
     index: usize,
     series: &Series,
+    can_diagnose: bool,
     controls: &Entity<ReportControls>,
     language: Language,
     colors: &StudioColors,
@@ -630,19 +679,24 @@ fn series_card(
                     cx.write_to_clipboard(ClipboardItem::new_string(raw.clone()));
                 }
             })),
+        )
+        .child(
+            studio::compact_text_button(
+                ("memory-live-diagnosis", index),
+                language.text(TextKey::MemoryCompareEnterDiagnosis),
+                can_diagnose,
+                false,
+                colors,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if current_session(this, session_id) {
+                    this.memory_compare_handoff(index, None, cx);
+                }
+            })),
         );
     let card = studio::card(colors)
         .flex_shrink_0()
-        .child(
-            div()
-                .flex()
-                .flex_wrap()
-                .items_center()
-                .justify_between()
-                .gap(px(metrics::PANEL_GAP))
-                .child(series_label)
-                .child(actions),
-        )
+        .child(series_label)
         .child(studio::supporting(identity_label(series, language), colors))
         .child(studio::supporting(
             series.samples.back().map_or_else(
@@ -699,6 +753,8 @@ fn series_card(
             None => studio::supporting(language.text(TextKey::MemoryCompareUnavailable), colors),
         })
     })
+    .child(div().flex_1())
+    .child(actions)
 }
 
 fn identity_label(series: &Series, language: Language) -> String {
@@ -1192,6 +1248,199 @@ fn pair_lines(
     lines
 }
 
+fn pss_table_values(
+    value: Option<i128>,
+    percent: Option<f64>,
+    signed: bool,
+    language: Language,
+) -> [String; 2] {
+    [
+        value_label(value, MetricUnit::Kib, signed, language),
+        percent.map_or_else(
+            || language.text(TextKey::MemoryCompareUnavailable).to_owned(),
+            |percent| {
+                if signed {
+                    format!("{percent:+.2}%")
+                } else {
+                    format!("{percent:.2}%")
+                }
+            },
+        ),
+    ]
+}
+
+fn pss_table_rows(
+    breakdowns: &[Option<analysis::PssBreakdown>],
+    language: Language,
+) -> Vec<(String, Vec<[String; 2]>)> {
+    let keys: BTreeSet<_> = breakdowns
+        .iter()
+        .flatten()
+        .flat_map(|breakdown| &breakdown.rows)
+        .map(|row| &row.key)
+        .collect();
+    let mut rows = vec![(
+        language.text(TextKey::MemoryCompareTotalPss).to_owned(),
+        breakdowns
+            .iter()
+            .map(|breakdown| {
+                let breakdown = breakdown.as_ref();
+                pss_table_values(
+                    breakdown.map(|breakdown| breakdown.total.into()),
+                    breakdown.and_then(|breakdown| (breakdown.total != 0).then_some(100.)),
+                    false,
+                    language,
+                )
+            })
+            .collect(),
+    )];
+    for key in keys {
+        rows.push((
+            key.category.clone(),
+            breakdowns
+                .iter()
+                .map(|breakdown| {
+                    let row = breakdown
+                        .as_ref()
+                        .and_then(|breakdown| breakdown.rows.iter().find(|row| row.key == *key));
+                    pss_table_values(
+                        row.map(|row| row.value.into()),
+                        row.and_then(|row| row.percent),
+                        false,
+                        language,
+                    )
+                })
+                .collect(),
+        ));
+    }
+    rows.push((
+        language
+            .text(TextKey::MemoryCompareAccountingDifference)
+            .to_owned(),
+        breakdowns
+            .iter()
+            .map(|breakdown| {
+                let breakdown = breakdown.as_ref();
+                pss_table_values(
+                    breakdown.map(|breakdown| breakdown.difference),
+                    breakdown.and_then(|breakdown| {
+                        (breakdown.total != 0)
+                            .then(|| breakdown.difference as f64 * 100. / breakdown.total as f64)
+                    }),
+                    true,
+                    language,
+                )
+            })
+            .collect(),
+    ));
+    rows
+}
+
+fn pss_share_table(
+    session: &Session,
+    section: MetricSection,
+    language: Language,
+    colors: &StudioColors,
+) -> impl IntoElement {
+    const FIELD_WIDTH: f32 = 240.;
+    const DEVICE_WIDTH: f32 = 280.;
+    let breakdowns: Vec<_> = session
+        .series
+        .iter()
+        .map(|series| analysis::pss_breakdown(series, section))
+        .collect();
+    let mut heading = div().w_full().flex().bg(colors.toolbar).child(
+        div()
+            .w(px(FIELD_WIDTH))
+            .flex_shrink_0()
+            .p_2()
+            .child(language.text(TextKey::MemoryCompareReportMetric)),
+    );
+    for (index, series) in session.series.iter().enumerate() {
+        let mut subheading = div().flex().border_t_1().border_color(colors.border);
+        for (column, key) in [
+            TextKey::MemoryComparePssValue,
+            TextKey::MemoryComparePercentage,
+        ]
+        .into_iter()
+        .enumerate()
+        {
+            subheading = subheading.child(
+                div()
+                    .flex_1()
+                    .min_w_0()
+                    .p_2()
+                    .text_right()
+                    .when(column > 0, |cell| {
+                        cell.border_l_1().border_color(colors.border)
+                    })
+                    .child(language.text(key)),
+            );
+        }
+        heading = heading.child(
+            div()
+                .flex_1()
+                .min_w(px(DEVICE_WIDTH))
+                .flex()
+                .flex_col()
+                .border_l_1()
+                .border_color(colors.border)
+                .child(
+                    label_swatch(
+                        series.target.device_name.clone(),
+                        Some(series_color(index, colors)),
+                        colors,
+                    )
+                    .p_2(),
+                )
+                .child(subheading),
+        );
+    }
+    let mut table = div()
+        .w_full()
+        .min_w(px(FIELD_WIDTH + DEVICE_WIDTH * session.series.len() as f32))
+        .flex()
+        .flex_col()
+        .child(heading);
+    for (title, values) in pss_table_rows(&breakdowns, language) {
+        let mut row = div()
+            .w_full()
+            .flex()
+            .border_t_1()
+            .border_color(colors.border)
+            .child(div().w(px(FIELD_WIDTH)).flex_shrink_0().p_2().child(title));
+        for cells in values {
+            let mut device = div()
+                .flex_1()
+                .min_w(px(DEVICE_WIDTH))
+                .flex()
+                .border_l_1()
+                .border_color(colors.border);
+            for (column, text) in cells.into_iter().enumerate() {
+                device = device.child(
+                    div()
+                        .flex_1()
+                        .min_w_0()
+                        .p_2()
+                        .text_right()
+                        .when(column > 0, |cell| {
+                            cell.border_l_1().border_color(colors.border)
+                        })
+                        .child(text),
+                );
+            }
+            row = row.child(device);
+        }
+        table = table.child(row);
+    }
+    div()
+        .id("memory-compare-pss-table")
+        .w_full()
+        .min_w_0()
+        .overflow_x_scrollbar()
+        .child(table)
+}
+
 fn accounting_panel(
     session: &Session,
     section: MetricSection,
@@ -1202,6 +1451,7 @@ fn accounting_panel(
 ) -> Div {
     let series = &session.series;
     let mut panel = studio::card(colors)
+        .min_w_0()
         .flex_shrink_0()
         .child(studio::section_title(
             language.text(TextKey::MemoryCompareShare),
@@ -1210,55 +1460,14 @@ fn accounting_panel(
         .child(studio::supporting(
             language.text(TextKey::MemoryCompareAccountingNote),
             colors,
-        ));
+        ))
+        .child(pss_share_table(session, section, language, colors));
     for (index, series) in series.iter().enumerate() {
         let mut device = div().flex().flex_col().gap(px(2.)).child(label_swatch(
             series.target.device_name.clone(),
             Some(series_color(index, colors)),
             colors,
         ));
-        if let Some(breakdown) = analysis::pss_breakdown(series, section) {
-            device = device.child(studio::supporting(
-                format!(
-                    "{}: {}",
-                    language.text(TextKey::MemoryCompareTotalPss),
-                    value_label(
-                        Some(breakdown.total.into()),
-                        MetricUnit::Kib,
-                        false,
-                        language
-                    )
-                ),
-                colors,
-            ));
-            for row in breakdown.rows {
-                let percent = row.percent.map_or_else(
-                    || language.text(TextKey::MemoryCompareUnavailable).to_owned(),
-                    |percent| format!("{percent:.2}%"),
-                );
-                device = device.child(studio::supporting(
-                    format!(
-                        "{}: {} · {percent}",
-                        row.key.category,
-                        value_label(Some(row.value.into()), MetricUnit::Kib, false, language)
-                    ),
-                    colors,
-                ));
-            }
-            device = device.child(studio::supporting(
-                format!(
-                    "{}: {}",
-                    language.text(TextKey::MemoryCompareAccountingDifference),
-                    value_label(Some(breakdown.difference), MetricUnit::Kib, true, language)
-                ),
-                colors,
-            ));
-        } else {
-            device = device.child(studio::supporting(
-                language.text(TextKey::MemoryCompareUnavailable),
-                colors,
-            ));
-        }
         device = device.child(studio::section_title(
             language.text(TextKey::MemoryCompareTopGrowth),
             colors,
@@ -1870,51 +2079,315 @@ mod tests {
     use super::*;
 
     #[::core::prelude::v1::test]
-    fn device_process_selectors_share_a_horizontal_equal_width_row() {
-        let source = include_str!("view.rs")
-            .split("#[cfg(test)]")
-            .next()
-            .unwrap();
-        let targets = source
-            .split_once("let mut targets = div()")
-            .unwrap()
-            .1
-            .split_once("content = content.child(devices.child(targets))")
-            .unwrap()
-            .0;
-        assert!(targets.contains(".overflow_x_scrollbar()"));
-        assert!(!targets.contains(".flex_col()"));
-        assert!(!targets.contains(".flex_wrap()"));
-        assert!(targets.contains("targets = targets.child("));
-        assert!(targets.contains(".flex_1()"));
-        assert!(targets.contains(".min_w(px(300.))"));
-        assert!(
-            targets.contains("device_row(row, color, can_select, language, colors, window, cx)")
-        );
-    }
-
-    #[::core::prelude::v1::test]
-    fn introduction_follows_buttons_in_the_same_wrapping_row() {
+    fn device_process_selectors_follow_export_in_the_wrapping_toolbar() {
         let source = include_str!("view.rs")
             .split("#[cfg(test)]")
             .next()
             .unwrap();
         let actions = source
-            .split_once("let actions = div()")
+            .split_once("let mut actions = div()")
             .unwrap()
             .1
             .split_once("let mut content = div()")
             .unwrap()
             .0;
         assert!(actions.contains(".flex_wrap()"));
-        assert!(actions.contains(".items_center()"));
+        assert!(actions.contains("for (index, row) in state.devices.iter().enumerate()"));
+        assert!(actions.contains("actions = actions.child("));
+        assert!(actions.contains(".w(px(420.))"));
+        assert!(actions.contains(".max_w_full()"));
+        assert!(actions.contains(".flex_shrink_0()"));
+        assert!(actions.contains(".when(index == 0, |device|"));
+        assert!(actions.contains(".border_l_1()"));
+        assert!(actions.contains(".border_color(colors.border)"));
         assert!(
             actions.find("\"memory-compare-export-html\"").unwrap()
-                < actions.find("TextKey::MemoryCompareIntro").unwrap()
+                < actions.find("device_row(row, Some(color),").unwrap()
         );
-        assert_eq!(source.matches("TextKey::MemoryCompareIntro").count(), 1);
-        assert!(!source.contains("TextKey::MemoryCompareView"));
-        assert!(source.contains(".child(actions)"));
+        assert!(!source.contains("devices.child(targets)"));
+        assert!(!source.contains("TextKey::MemoryCompareChooseTargets"));
+    }
+
+    #[::core::prelude::v1::test]
+    fn process_selectors_are_compact_without_changing_selection_behavior() {
+        let source = include_str!("view.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap();
+        let picker = source
+            .split_once("fn device_row(")
+            .unwrap()
+            .1
+            .split_once("fn series_card(")
+            .unwrap()
+            .0;
+        assert!(picker.contains(".w(px(180.)).flex_shrink_0().child(picker)"));
+        assert!(!picker.contains(".max_w(px(420.))"));
+        assert!(picker.contains(".searchable(true)"));
+        assert!(picker.contains(".cleanable(true)"));
+        assert!(picker.contains("!can_select"));
+        assert!(
+            picker.contains("this.memory_compare_select(&serial, values.first().copied(), cx)")
+        );
+        assert!(picker.contains("combo.set_selected_values(row.selected.as_slice(), window, cx)"));
+        assert!(picker.contains(".when_some(status,"));
+    }
+
+    #[::core::prelude::v1::test]
+    fn explanations_only_render_in_the_notes_tab_after_budget() {
+        let source = include_str!("view.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap();
+        let (workspace, notes) = source.split_once("fn comparison_notes(").unwrap();
+        let notes = notes.split_once("fn device_color_index(").unwrap().0;
+        for key in [
+            "MemoryCompareIntro",
+            "MemoryCompareSelectedDevices",
+            "MemoryCompareMetricNote",
+            "MemoryCompareObservationNote",
+            "MemoryCompareTimingNote",
+        ] {
+            assert!(
+                !workspace.contains(key),
+                "{key} must not remain in the workspace"
+            );
+            assert!(notes.contains(key));
+        }
+        assert!(workspace.contains("if showing_notes {"));
+        assert!(
+            workspace.contains("content.child(comparison_notes(selected_count, language, colors))")
+        );
+        let tabs = workspace
+            .split_once("let tabs = div()")
+            .unwrap()
+            .1
+            .split_once("let section_keys:")
+            .unwrap()
+            .0;
+        assert_eq!(SECTIONS.last().unwrap().0, MetricSection::Budget);
+        assert!(tabs.find("SECTIONS").unwrap() < tabs.find("\"memory-compare-notes\"").unwrap());
+        assert!(tabs.contains("!showing_notes && section == candidate"));
+        assert!(tabs.contains("controls.showing_notes = false"));
+        assert!(tabs.contains("controls.showing_notes = true"));
+        assert_eq!(
+            Language::SimplifiedChinese.text(TextKey::MemoryCompareNotes),
+            "说明"
+        );
+        assert_eq!(Language::English.text(TextKey::MemoryCompareNotes), "Notes");
+    }
+
+    #[::core::prelude::v1::test]
+    fn notes_share_one_card_with_numbered_hanging_indents() {
+        let source = include_str!("view.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap();
+        let notes = source
+            .split_once("fn comparison_notes(")
+            .unwrap()
+            .1
+            .split_once("fn device_color_index(")
+            .unwrap()
+            .0;
+        assert_eq!(notes.matches("studio::card(colors)").count(), 1);
+        assert!(notes.contains(".enumerate()"));
+        assert!(notes.contains("format!(\"{}.\", index + 1)"));
+        assert!(notes.contains(".w(px(18.))"));
+        assert!(notes.contains("studio::supporting(text, colors).flex_1().min_w_0()"));
+        assert!(notes.contains("language.format(key, &[(\"count\", &selected_count)])"));
+    }
+
+    #[::core::prelude::v1::test]
+    fn device_status_cards_share_equal_width_rows_and_keep_actions_in_the_footer() {
+        let source = include_str!("view.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap();
+        let cards = source
+            .split_once("for (row_index, series_row) in session.series.chunks(2).enumerate()")
+            .unwrap()
+            .1
+            .split_once("let tabs = div()")
+            .unwrap()
+            .0;
+        assert!(cards.contains(".items_stretch()"));
+        assert!(cards.contains(".flex_1()"));
+        assert!(cards.contains(".min_w_0()"));
+        assert!(!cards.contains(".flex_wrap()"));
+        assert!(cards.contains("let index = row_index * 2 + offset"));
+        assert!(cards.contains("!state.archive.busy"));
+        assert!(cards.contains("series.identity.is_some()"));
+        assert!(cards.contains("!series.ended"));
+        assert!(cards.contains("self.diagnosis_handoff_ready()"));
+        let card = source
+            .split_once("fn series_card(")
+            .unwrap()
+            .1
+            .split_once("fn identity_label(")
+            .unwrap()
+            .0;
+        let show = card.find("\"memory-compare-show-dump\"").unwrap();
+        let copy = card.find("\"memory-compare-copy-dump\"").unwrap();
+        let diagnosis = card.find("\"memory-live-diagnosis\"").unwrap();
+        assert!(show < copy && copy < diagnosis);
+        assert!(card.contains("current_session(this, session_id)"));
+        assert!(card.contains("this.memory_compare_handoff(index, None, cx)"));
+        assert_eq!(card.matches(".child(actions)").count(), 1);
+        assert!(card.rfind(".child(actions)").unwrap() > card.find("card.when(expanded").unwrap());
+        assert!(card.contains(".child(div().flex_1())"));
+    }
+
+    #[::core::prelude::v1::test]
+    fn pss_table_aligns_reported_categories_without_filling_missing_cells() {
+        let row = |category: &str, value, percent| analysis::BreakdownRow {
+            key: MetricKey {
+                section: MetricSection::Summary,
+                category: category.into(),
+                measure: "PSS".into(),
+                unit: MetricUnit::Kib,
+            },
+            value,
+            percent,
+        };
+        let breakdowns = [
+            Some(analysis::PssBreakdown {
+                total: 102_400,
+                rows: vec![row("Java Heap", 25_600, Some(25.)), row("OEM", 0, Some(0.))],
+                difference: 76_800,
+            }),
+            Some(analysis::PssBreakdown {
+                total: 102_400,
+                rows: vec![row("Native Heap", 122_880, Some(120.))],
+                difference: -20_480,
+            }),
+            None,
+        ];
+        for language in [Language::English, Language::SimplifiedChinese] {
+            let rows = pss_table_rows(&breakdowns, language);
+            let unavailable = language.text(TextKey::MemoryCompareUnavailable).to_owned();
+            assert_eq!(rows.len(), 5);
+            assert_eq!(rows[0].0, language.text(TextKey::MemoryCompareTotalPss));
+            assert_eq!(rows[0].1[0], ["100.00 M", "100.00%"]);
+            let java = &rows.iter().find(|row| row.0 == "Java Heap").unwrap().1;
+            assert_eq!(java[0], ["25.00 M", "25.00%"]);
+            assert_eq!(java[1], [unavailable.clone(), unavailable.clone()]);
+            let native = &rows.iter().find(|row| row.0 == "Native Heap").unwrap().1;
+            assert_eq!(native[0], [unavailable.clone(), unavailable.clone()]);
+            assert_eq!(native[1], ["120.00 M", "120.00%"]);
+            let oem = &rows.iter().find(|row| row.0 == "OEM").unwrap().1;
+            assert_eq!(oem[0], ["0.00 M", "0.00%"]);
+            assert_eq!(rows.last().unwrap().1[0], ["+75.00 M", "+75.00%"]);
+            assert_eq!(rows.last().unwrap().1[1], ["-20.00 M", "-20.00%"]);
+            assert!(
+                rows.iter().all(|row| row.1.len() == 3
+                    && row.1[2] == [unavailable.clone(), unavailable.clone()])
+            );
+        }
+    }
+
+    #[::core::prelude::v1::test]
+    fn pss_table_keeps_zero_totals_and_undefined_percentages_distinct() {
+        let rows = pss_table_rows(
+            &[Some(analysis::PssBreakdown {
+                total: 0,
+                rows: vec![analysis::BreakdownRow {
+                    key: MetricKey {
+                        section: MetricSection::Detail,
+                        category: "Dalvik Heap".into(),
+                        measure: "PSS".into(),
+                        unit: MetricUnit::Kib,
+                    },
+                    value: 0,
+                    percent: None,
+                }],
+                difference: 0,
+            })],
+            Language::English,
+        );
+        assert_eq!(rows.len(), 3);
+        assert_eq!(rows[0].1[0], ["0.00 M", "Unavailable"]);
+        assert_eq!(rows[1].1[0], ["0.00 M", "Unavailable"]);
+        assert_eq!(rows[2].1[0], ["+0.00 M", "Unavailable"]);
+    }
+
+    #[::core::prelude::v1::test]
+    fn pss_share_has_grouped_device_headers_and_preserves_growth_actions() {
+        let source = include_str!("view.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap();
+        let table = source
+            .split_once("fn pss_share_table(")
+            .unwrap()
+            .1
+            .split_once("fn accounting_panel(")
+            .unwrap()
+            .0;
+        assert!(table.contains("TextKey::MemoryCompareReportMetric"));
+        assert!(table.contains("TextKey::MemoryComparePssValue"));
+        assert!(table.contains("TextKey::MemoryComparePercentage"));
+        assert!(table.contains("Some(series_color(index, colors))"));
+        assert!(table.contains("analysis::pss_breakdown(series, section)"));
+        assert!(table.contains(".overflow_x_scrollbar()"));
+        assert!(!table.contains("studio::card(colors)"));
+        let panel = source
+            .split_once("fn accounting_panel(")
+            .unwrap()
+            .1
+            .split_once("fn followup_actions(")
+            .unwrap()
+            .0;
+        assert!(panel.contains(".child(pss_share_table(session, section, language, colors))"));
+        assert!(panel.contains("analysis::top_growth(series, section, 5)"));
+        assert!(panel.contains("this.memory_compare_handoff(index, Some(metric.clone()), cx)"));
+        assert!(panel.contains("device = device.child(followup_actions("));
+    }
+
+    #[::core::prelude::v1::test]
+    fn device_names_have_distinct_colors_before_sampling_and_match_session_series() {
+        assert_eq!(device_color_index("first", 0, None), 0);
+        assert_eq!(device_color_index("second", 1, None), 1);
+        let session = Session {
+            id: 1,
+            started: std::time::Instant::now(),
+            stopped_at: Some(Duration::ZERO),
+            cancel: aps_platform::CancellationToken::new(),
+            series: ["second", "first"]
+                .into_iter()
+                .map(|serial| {
+                    Series::new(super::super::Target {
+                        serial: serial.into(),
+                        device_name: serial.into(),
+                        pid: 42,
+                        process_name: "com.example".into(),
+                        package_name: "com.example".into(),
+                    })
+                })
+                .collect(),
+            analysis: analysis::AnalysisState::default(),
+        };
+        assert_eq!(device_color_index("first", 0, Some(&session)), 1);
+        assert_eq!(device_color_index("second", 1, Some(&session)), 0);
+        assert_eq!(device_color_index("unselected", 2, Some(&session)), 4);
+        for dark in [false, true] {
+            let colors = StudioColors::for_mode_with_accent(dark, rgb(0x0a84ff));
+            assert_ne!(series_color(0, &colors), series_color(1, &colors));
+            assert_eq!(
+                series_color(device_color_index("first", 0, Some(&session)), &colors),
+                series_color(1, &colors),
+            );
+        }
+        let source = include_str!("view.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap();
+        assert!(
+            source
+                .contains("device_color_index(&row.device.serial, index, state.session.as_ref())")
+        );
+        assert!(source.contains("device_row(row, Some(color),"));
+        assert!(source.contains(".text_color(color.unwrap_or(colors.text))"));
     }
 
     #[::core::prelude::v1::test]
