@@ -519,7 +519,6 @@ pub(super) fn prepare_scenario(
 
 pub(super) fn controls(
     workspace: &ImportWorkspace,
-    section: MetricSection,
     input: &Entity<InputState>,
     colors: &crate::studio::StudioColors,
     cx: &mut Context<ImportWorkspace>,
@@ -580,131 +579,6 @@ pub(super) fn controls(
         panel =
             panel.child(crate::studio::supporting(error.clone(), colors).text_color(colors.error));
     }
-    if section == MetricSection::Summary
-        && let Some(loaded) = &archive.loaded
-    {
-        panel = panel.child(crate::studio::section_title(
-            language.text(TextKey::MemoryCompareFullSummary),
-            colors,
-        ));
-        panel = panel.child(crate::studio::supporting(
-            format!(
-                "{:?} · {} · {}",
-                loaded.state,
-                if loaded.interrupted {
-                    language.text(TextKey::MemoryCompareInterrupted)
-                } else {
-                    language.text(TextKey::MemoryCompareVerified)
-                },
-                loaded.source_digest
-            ),
-            colors,
-        ));
-        let pages = loaded
-            .summary
-            .targets
-            .iter()
-            .map(|target| target.metrics.len().div_ceil(24))
-            .max()
-            .unwrap_or(1)
-            .max(1);
-        let current = archive.summary_page.min(pages - 1);
-        let mut paging = div().flex().flex_wrap().gap_2();
-        for (index, next, label) in [
-            (
-                0usize,
-                current.checked_sub(1),
-                TextKey::MemoryCompareSummaryPrevious,
-            ),
-            (
-                1usize,
-                (current + 1 < pages).then_some(current + 1),
-                TextKey::MemoryCompareSummaryNext,
-            ),
-        ] {
-            let recording_id = loaded.metadata.id.clone();
-            paging = paging.child(
-                crate::studio::compact_text_button(
-                    ("memory-live-summary-page", index),
-                    language.text(label),
-                    next.is_some(),
-                    false,
-                    colors,
-                )
-                .on_click(cx.listener(move |this, _, _, cx| {
-                    if this.memory_compare.archive.current_id.as_deref() == Some(&recording_id)
-                        && let Some(page) = next
-                    {
-                        this.memory_compare.archive.summary_page = page;
-                        cx.notify();
-                    }
-                })),
-            );
-        }
-        panel = panel.child(paging);
-        for target in &loaded.summary.targets {
-            panel = panel.child(crate::studio::supporting(
-                format!(
-                    "#{} · {} {} · {} {}",
-                    target.target_index + 1,
-                    target.attempts,
-                    language.text(TextKey::MemoryCompareRecordingAttempts),
-                    target.errors,
-                    language.text(TextKey::MemoryCompareRecordingErrors)
-                ),
-                colors,
-            ));
-            let ordered = target
-                .metrics
-                .iter()
-                .filter(|metric| metric.key.category == "Total")
-                .chain(
-                    target
-                        .metrics
-                        .iter()
-                        .filter(|metric| metric.key.category != "Total"),
-                );
-            for metric in ordered.skip(current * 24).take(24) {
-                let unit = language.text(match metric.key.unit {
-                    meminfo::MetricUnit::Kib => TextKey::MemoryCompareKib,
-                    meminfo::MetricUnit::Count => TextKey::MemoryCompareCount,
-                });
-                panel = panel.child(crate::studio::supporting(
-                    language.format(
-                        TextKey::MemoryCompareFullMetric,
-                        &[
-                            (
-                                "metric",
-                                &format!(
-                                    "{:?} / {} / {}",
-                                    metric.key.section, metric.key.category, metric.key.measure
-                                ),
-                            ),
-                            ("min", &metric.minimum),
-                            ("max", &metric.maximum),
-                            ("mean", &format!("{:.2}", metric.mean)),
-                            ("unit", &unit),
-                            ("count", &metric.observed),
-                        ],
-                    ),
-                    colors,
-                ));
-            }
-            if target.metrics.len() > 24 {
-                panel = panel.child(crate::studio::supporting(
-                    language.format(
-                        TextKey::MemoryCompareSummaryPage,
-                        &[
-                            ("page", &(current + 1)),
-                            ("pages", &pages),
-                            ("total", &target.metrics.len()),
-                        ],
-                    ),
-                    colors,
-                ));
-            }
-        }
-    }
     for metadata in &archive.recent {
         let id = metadata.id.clone();
         panel = panel.child(
@@ -723,6 +597,139 @@ pub(super) fn controls(
     panel
 }
 
+pub(super) fn full_summary(
+    workspace: &ImportWorkspace,
+    colors: &crate::studio::StudioColors,
+    cx: &mut Context<ImportWorkspace>,
+) -> Option<Div> {
+    let language = workspace.language;
+    let archive = &workspace.memory_compare.archive;
+    let loaded = archive.loaded.as_ref()?;
+    let mut panel = crate::studio::card(colors).flex_shrink_0();
+    panel = panel.child(crate::studio::section_title(
+        language.text(TextKey::MemoryCompareFullSummary),
+        colors,
+    ));
+    panel = panel.child(crate::studio::supporting(
+        format!(
+            "{:?} · {} · {}",
+            loaded.state,
+            if loaded.interrupted {
+                language.text(TextKey::MemoryCompareInterrupted)
+            } else {
+                language.text(TextKey::MemoryCompareVerified)
+            },
+            loaded.source_digest
+        ),
+        colors,
+    ));
+    let pages = loaded
+        .summary
+        .targets
+        .iter()
+        .map(|target| target.metrics.len().div_ceil(24))
+        .max()
+        .unwrap_or(1)
+        .max(1);
+    let current = archive.summary_page.min(pages - 1);
+    let mut paging = div().flex().flex_wrap().gap_2();
+    for (index, next, label) in [
+        (
+            0usize,
+            current.checked_sub(1),
+            TextKey::MemoryCompareSummaryPrevious,
+        ),
+        (
+            1usize,
+            (current + 1 < pages).then_some(current + 1),
+            TextKey::MemoryCompareSummaryNext,
+        ),
+    ] {
+        let recording_id = loaded.metadata.id.clone();
+        paging = paging.child(
+            crate::studio::compact_text_button(
+                ("memory-live-summary-page", index),
+                language.text(label),
+                next.is_some(),
+                false,
+                colors,
+            )
+            .on_click(cx.listener(move |this, _, _, cx| {
+                if this.memory_compare.archive.current_id.as_deref() == Some(&recording_id)
+                    && let Some(page) = next
+                {
+                    this.memory_compare.archive.summary_page = page;
+                    cx.notify();
+                }
+            })),
+        );
+    }
+    panel = panel.child(paging);
+    for target in &loaded.summary.targets {
+        panel = panel.child(crate::studio::supporting(
+            format!(
+                "#{} · {} {} · {} {}",
+                target.target_index + 1,
+                target.attempts,
+                language.text(TextKey::MemoryCompareRecordingAttempts),
+                target.errors,
+                language.text(TextKey::MemoryCompareRecordingErrors)
+            ),
+            colors,
+        ));
+        let ordered = target
+            .metrics
+            .iter()
+            .filter(|metric| metric.key.category == "Total")
+            .chain(
+                target
+                    .metrics
+                    .iter()
+                    .filter(|metric| metric.key.category != "Total"),
+            );
+        for metric in ordered.skip(current * 24).take(24) {
+            let unit = language.text(match metric.key.unit {
+                meminfo::MetricUnit::Kib => TextKey::MemoryCompareKib,
+                meminfo::MetricUnit::Count => TextKey::MemoryCompareCount,
+            });
+            panel = panel.child(crate::studio::supporting(
+                language.format(
+                    TextKey::MemoryCompareFullMetric,
+                    &[
+                        (
+                            "metric",
+                            &format!(
+                                "{:?} / {} / {}",
+                                metric.key.section, metric.key.category, metric.key.measure
+                            ),
+                        ),
+                        ("min", &metric.minimum),
+                        ("max", &metric.maximum),
+                        ("mean", &format!("{:.2}", metric.mean)),
+                        ("unit", &unit),
+                        ("count", &metric.observed),
+                    ],
+                ),
+                colors,
+            ));
+        }
+        if target.metrics.len() > 24 {
+            panel = panel.child(crate::studio::supporting(
+                language.format(
+                    TextKey::MemoryCompareSummaryPage,
+                    &[
+                        ("page", &(current + 1)),
+                        ("pages", &pages),
+                        ("total", &target.metrics.len()),
+                    ],
+                ),
+                colors,
+            ));
+        }
+    }
+    Some(panel)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -733,14 +740,13 @@ mod tests {
             .split("#[cfg(test)]")
             .next()
             .unwrap();
-        let controls = source.split_once("pub(super) fn controls(").unwrap().1;
-        let (recording_controls, summary) = controls
-            .split_once("if section == MetricSection::Summary")
+        let (recording_controls, summary) = source
+            .split_once("pub(super) fn controls(")
+            .unwrap()
+            .1
+            .split_once("pub(super) fn full_summary(")
             .unwrap();
-        assert!(summary.starts_with("\n        && let Some(loaded) = &archive.loaded"));
-        let (summary, recent) = summary
-            .split_once("for metadata in &archive.recent")
-            .unwrap();
+        assert!(summary.contains("let loaded = archive.loaded.as_ref()?"));
         for key in [
             "MemoryCompareSavedRecordings",
             "MemoryCompareExportEvidence",
@@ -759,9 +765,9 @@ mod tests {
         ] {
             assert!(summary.contains(key));
             assert!(!recording_controls.contains(key));
-            assert!(!recent.contains(key));
         }
-        assert!(recent.contains("this.memory_compare_reopen(id.clone(), cx)"));
+        assert!(recording_controls.contains("this.memory_compare_reopen(id.clone(), cx)"));
+        assert!(!summary.contains("this.memory_compare_reopen(id.clone(), cx)"));
     }
 
     fn process() -> DiagnosisProcess {

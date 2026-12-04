@@ -1,5 +1,6 @@
 {
   "memory_compare_view": "Live comparison",
+  "memory_compare_capture": "Capture & devices",
   "memory_compare_intro": "Observe one or more running app processes. Sampling continues if you leave this view; use Stop to end it.",
   "memory_compare_refresh": "Refresh devices and processes",
   "memory_compare_refreshing": "Refreshing…",

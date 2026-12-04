@@ -1413,6 +1413,15 @@ client (GPUI's default is a null client), so any provider request failed with
 - Refresh, Start comparison, Stop and Export HTML reuse the Memory navigation
   toolbar button component: 24px height and 11px supporting text, including its
   disabled and accent states. Keep their existing enablement and callbacks.
+- Live UI peer tabs follow this eight-section order: Capture, Summary, Detail,
+  Objects, SQL, Budget, AppInfo, Notes. Label Capture as "Capture & devices"
+  / "采集与设备" and place it first; the default remains App Summary. Only Capture
+  contains the recording-management card followed by the paired device-status
+  cards, including on an empty session. Live raw previews stay in device cards;
+  Raw is an HTML-only section. Remove these cards from every other tab;
+  keep verified full-recording summaries only in Summary, separate from controls.
+  Metric tabs retain their own metric analysis controls, subject to Detail's
+  individual-metric-only content boundary below.
 - Place App info after Budget and Notes after App info. Show the full introductory sampling
   note, dynamic selected-device count, and metric/observation/timing notes only
   in Notes; do not keep these explanations permanently visible in the main view.
@@ -1435,12 +1444,14 @@ client (GPUI's default is a null client), so any provider request failed with
   parenthesized bound-serial suffix; toolbar titles use `device.model()`.
   HTML uses the same short model labels and series colors. This display-only
   shortening does not change ADB identity, sampling or archives; diagnostics and
-  the exported device identity table retain the complete bound process identity.
+  exported Raw attempt evidence retain the complete bound process identity,
+  including boot_id/start_ticks; Capture lists target serial, PID and process.
 - The Memory detail content area only shows individual metric cards that follow
   the PSS accounting panel in the old layout. Hide recording controls/summaries,
   device-status cards, global analysis controls and the PSS panel on this tab,
   including automatic tab fallback. Keep shared toolbar, live totals, tabs and
-  status bar. App Summary retains investigation/accounting content but omits
+  status bar. App Summary retains investigation/accounting content and verified
+  full-recording summaries, but omits recording controls, device-status cards and
   its bottom metric charts. HTML follows this Summary/Detail separation while
   retaining the other Summary metrics as tables rather than dropping their data.
 - Put sampling/stopped state, session elapsed time and rolling-history duration
@@ -1448,7 +1459,7 @@ client (GPUI's default is a null client), so any provider request failed with
   status replaces idle snapshot text while leaving notices and errors visible.
   Stopping freezes the displayed elapsed time. Do not add a second footer.
   The HTML report also has a fixed bottom sampling-status bar frozen at export.
-- Arrange device-status cards in equal-width
+- In Capture & devices only, arrange device-status cards in equal-width
   pairs: two devices each use half the available row width. A single device
   uses the full row; further devices continue in paired rows. Keep device
   identity, latest attempt, errors and raw preview in their own card. Put Show
@@ -1479,13 +1490,18 @@ client (GPUI's default is a null client), so any provider request failed with
 - Export HTML snapshots the retained history at click time, even during a run.
   The offline report includes all recorded metric groups, regardless of the
   active tab, with the same per-device colors and gaps for unavailable points.
-  The HTML report uses a fixed, non-scrolling eight-item left navigation in order:
-  Summary, Detail, Objects, SQL, Budget, AppInfo, Notes, Raw, and an
+  The HTML report uses a fixed, non-scrolling nine-item left navigation in order:
+  Capture, Summary, Detail, Objects, SQL, Budget, AppInfo, Notes, Raw, and an
   independently vertically scrollable right content pane. Navigation selects a
   single section, defaults to App Summary and supports keyboard/hash navigation.
   The common Total PSS/RSS/Swap PSS table uses Name plus one column per device.
-  Summary contains a device identity table, grouped PSS value/share columns and
-  a horizontal Top 5 comparison across devices, not Summary line charts. Preserve
+  Capture is the first #capture section, labelled "Capture & devices" / "采集与设备",
+  and owns the target serial/PID/process table moved out of Summary. It presents
+  frozen capture/device evidence without executable live actions; original
+  meminfo, per-attempt timing/errors and complete bound identity evidence
+  (including boot_id/start_ticks) remain in Raw. Summary contains grouped PSS
+  value/share columns and a horizontal Top 5 comparison across devices, not
+  Summary line charts. Preserve
   every other Summary metric in comparison tables. Detail contains only individual
   metric cards, with each statistic in a named row and each device in its own column.
   Other data tables likewise compare all devices in the same table, not separate
@@ -1568,7 +1584,7 @@ client (GPUI's default is a null client), so any provider request failed with
   device minus the other, in one standard metric's original unit. Require
   compatible semantics and a conservative 1.5-second observation-age, duration
   and start/end-skew gate. Vendor labels alone do not establish comparability.
-- The offline HTML uses the eight-section navigation above and preserves escaping,
+- The offline HTML uses the nine-section navigation above and preserves escaping,
   a no-script CSP and the bounded 4 MiB export limit. Freeze baseline/display/
   cursor/selection plus complete retained history and P0 audit errors; retain
   full bound identities and bounded raw meminfo previews, while the session keeps
@@ -1588,8 +1604,10 @@ client (GPUI's default is a null client), so any provider request failed with
 - Recording status, save/verification failures, budget termination and committed
   prefix recovery are visible. Stop commits the last chunk. Direct application
   exit can lose up to 15 pending attempts; reopening is read-only and never
-  resumes devices. Full-session summaries are streamed from verified chunks.
-- Scenario text belongs beside recording controls. Freeze-and-diagnose first
+  resumes devices. Full-session summaries are streamed from verified chunks and
+  appear only in Summary, separately from Capture's recording-management card.
+- Scenario text belongs beside recording controls in Capture & devices.
+  Freeze-and-diagnose first
   finalizes and verifies the parent archive, then rechecks the chosen process
   instance and starts the existing diagnosis with a fresh Baseline@0. Store an
   explicit immutable origin; do not reclassify old samples as the new baseline.

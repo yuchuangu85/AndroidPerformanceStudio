@@ -93,8 +93,9 @@ fn render(
     )?;
     write!(
         html,
-        r##"<nav class="report-nav" aria-label="{}">"##,
-        Esc(language.text(TextKey::MemoryCompareReportSkipTo))
+        r##"<nav class="report-nav" aria-label="{}"><a id="nav-capture" href="#capture">{}</a>"##,
+        Esc(language.text(TextKey::MemoryCompareReportSkipTo)),
+        Esc(language.text(TextKey::MemoryCompareCapture))
     )?;
     for (_, id, label) in SECTIONS {
         write!(
@@ -113,6 +114,13 @@ fn render(
         session.id,
     )?;
     render_overall(html, session, language)?;
+    write!(
+        html,
+        r#"<section id="capture" class="report-panel"><h2>{}</h2>"#,
+        Esc(language.text(TextKey::MemoryCompareCapture))
+    )?;
+    render_devices(html, session, language)?;
+    html.write_str("</section>")?;
 
     let first = elapsed.saturating_sub(HISTORY_WINDOW);
     let window = first..=elapsed;
@@ -138,7 +146,6 @@ fn render(
             Esc(language.text(label))
         )?;
         if section == MetricSection::Summary {
-            render_devices(html, session, language)?;
             render_analysis_context(html, session, statistics_range, &window, language)?;
             render_accounting(html, session, section, language)?;
         }
@@ -1120,7 +1127,7 @@ const CSS: &str = r#"
 .report-shell{display:grid;grid-template-columns:220px minmax(0,1fr);grid-template-rows:minmax(0,1fr) 32px;height:100vh;height:100dvh;overflow:hidden}.report-nav{grid-row:1/-1;height:100%;overflow:hidden;display:flex;flex-direction:column;gap:6px;padding:24px 12px;border-right:1px solid #dbe3ef;background:#f4f4f5}.report-nav a{display:block;color:#174eb2;text-decoration:none;padding:12px;border-radius:6px;line-height:1.4}.report-nav a:hover{background:#dfe8f6}.report-nav a:focus-visible{outline:2px solid #174eb2;outline-offset:-2px}.report-content{min-width:0;min-height:0;overflow-y:auto;overflow-x:hidden;overscroll-behavior:contain;padding:clamp(12px,2vw,28px)}.report-status{grid-column:2;min-width:0;padding:7px 12px;border-top:1px solid #dbe3ef;background:#f4f4f5;font-size:12px;white-space:nowrap;overflow:auto}
 dl{display:flex;flex-wrap:wrap;gap:8px 14px}dt,small{color:#475569}dd{margin:0 16px 0 0;font-weight:600}
 .report-panel{display:none}.report-content:not(:has(.report-panel:target)) #summary{display:block}.report-content:has(.report-panel:target) .report-panel{display:none}.report-content:has(.report-panel:target) .report-panel:target{display:block}
-body:not(:has(.report-panel:target)) #nav-summary,body:has(#summary:target) #nav-summary,body:has(#detail:target) #nav-detail,body:has(#objects:target) #nav-objects,body:has(#sql:target) #nav-sql,body:has(#budget:target) #nav-budget,body:has(#app-info:target) #nav-app-info,body:has(#notes:target) #nav-notes,body:has(#raw:target) #nav-raw{background:#d6e4fc;color:#123c80;font-weight:600}
+body:not(:has(.report-panel:target)) #nav-summary,body:has(#capture:target) #nav-capture,body:has(#summary:target) #nav-summary,body:has(#detail:target) #nav-detail,body:has(#objects:target) #nav-objects,body:has(#sql:target) #nav-sql,body:has(#budget:target) #nav-budget,body:has(#app-info:target) #nav-app-info,body:has(#notes:target) #nav-notes,body:has(#raw:target) #nav-raw{background:#d6e4fc;color:#123c80;font-weight:600}
 @media(max-width:700px){.report-shell{grid-template-columns:140px minmax(0,1fr)}.report-nav{padding:12px 6px}.report-nav a{padding:8px 6px;font-size:12px}}@media(max-height:480px){.report-nav{padding-top:8px;gap:2px}.report-nav a{padding-top:4px;padding-bottom:4px}}
 @media print{html,body{height:auto;overflow:visible}.report-shell{display:block;height:auto;overflow:visible}.report-nav{display:none}.report-content{overflow:visible}.report-content .report-panel,#summary,.report-content:has(.report-panel:target) .report-panel{display:block}}
 section,article,details{margin:16px 0}article,details,.table{background:white;border:1px solid #dbe3ef;border-radius:8px}article,details{padding:12px}article h3{margin:0}article .table{border:0}.table{overflow:auto}.metric-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,var(--metric-min-width)),1fr));gap:16px;align-items:start}.metric-grid article{min-width:0;margin:0}.objects-table{margin-top:16px}
@@ -1358,18 +1365,19 @@ mod tests {
     }
 
     #[test]
-    fn report_navigation_is_fixed_and_switches_eight_ordered_independent_panels() {
+    fn report_navigation_is_fixed_and_switches_nine_ordered_independent_panels() {
         let html = render_html(&session(2), Duration::from_secs(10), Language::English).unwrap();
         assert!(html.contains("<div class=\"report-shell\">"));
         assert!(html.contains("<nav class=\"report-nav\""));
         assert!(
             html.contains("<main class=\"report-content\" id=\"report-content\" tabindex=\"0\">")
         );
-        assert_eq!(html.matches("class=\"report-panel\"").count(), 8);
+        assert_eq!(html.matches("class=\"report-panel\"").count(), 9);
+        assert_eq!(html.matches("id=\"nav-").count(), 9);
         let mut previous_nav = 0;
         let mut previous_panel = 0;
         for id in [
-            "summary", "detail", "objects", "sql", "budget", "app-info", "notes", "raw",
+            "capture", "summary", "detail", "objects", "sql", "budget", "app-info", "notes", "raw",
         ] {
             let nav = html
                 .find(&format!("id=\"nav-{id}\" href=\"#{id}\""))
@@ -1384,6 +1392,11 @@ mod tests {
             assert!(CSS.contains(&format!("body:has(#{id}:target) #nav-{id}")));
         }
         assert!(!html.contains("href=\"#devices\""));
+        assert!(
+            CSS.contains(".report-content:not(:has(.report-panel:target)) #summary{display:block}")
+        );
+        assert!(CSS.contains("body:not(:has(.report-panel:target)) #nav-summary,"));
+        assert!(!CSS.contains("body:not(:has(.report-panel:target)) #nav-capture"));
         assert!(html.contains(
             ".report-content:has(.report-panel:target) .report-panel:target{display:block}"
         ));
@@ -1915,6 +1928,37 @@ mod tests {
     }
 
     #[test]
+    fn capture_exclusively_contains_device_table_and_preserves_summary_analysis() {
+        let session = comparison_fixture();
+        for language in [Language::English, Language::SimplifiedChinese] {
+            let html = render_html(&session, Duration::from_secs(12), language).unwrap();
+            let capture = panel(&html, "capture");
+            assert!(capture.contains(&format!(
+                "<h2>{}</h2>",
+                Esc(language.text(TextKey::MemoryCompareCapture))
+            )));
+            assert_eq!(html.matches("id=\"devices\"").count(), 1);
+            assert_eq!(html.matches("class=\"table device-comparison\"").count(), 1);
+            assert!(capture.contains("id=\"devices\""));
+            assert!(capture.contains("class=\"table device-comparison\""));
+            for id in [
+                "summary", "detail", "objects", "sql", "budget", "app-info", "notes", "raw",
+            ] {
+                assert!(!panel(&html, id).contains("id=\"devices\""), "{id}");
+                assert!(!panel(&html, id).contains("device-comparison"), "{id}");
+            }
+            for class in ["analysis-context", "pss-accounting", "metric-analysis"] {
+                assert!(panel(&html, "summary").contains(class), "{class}");
+                assert!(!capture.contains(class), "{class}");
+            }
+            assert!(!capture.contains("<svg"));
+            for executable in ["<button", "<form", "<input", "<script"] {
+                assert!(!html.contains(executable), "{executable}");
+            }
+        }
+    }
+
+    #[test]
     fn devices_share_tables_with_short_colored_headers_and_preserved_evidence() {
         let session = comparison_fixture();
         let elapsed = Duration::from_secs(12);
@@ -1940,7 +1984,7 @@ mod tests {
         assert!(!html.contains("T702W (serial-"));
         for index in 0..2 {
             assert!(html.contains(&format!("color:{}", Color(index))));
-            assert!(panel(&html, "summary").contains(&format!("serial-{index}")));
+            assert!(panel(&html, "capture").contains(&format!("serial-{index}")));
             assert!(panel(&html, "raw").contains(&format!("fixture-boot-{index}")));
         }
         let summary = panel(&html, "summary");

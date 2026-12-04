@@ -1,5 +1,6 @@
 {
   "memory_compare_view": "实时对比",
+  "memory_compare_capture": "采集与设备",
   "memory_compare_intro": "观测一台或多台设备上正在运行的应用进程。离开此视图后仍会采样；点击停止以结束。",
   "memory_compare_refresh": "刷新设备与进程",
   "memory_compare_refreshing": "正在刷新…",

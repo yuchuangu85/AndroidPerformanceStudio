@@ -97,10 +97,18 @@ struct DevicePicker {
 }
 
 #[derive(Default)]
+enum ReportTab {
+    #[default]
+    Metrics,
+    Capture,
+    AppInfo,
+    Notes,
+}
+
+#[derive(Default)]
 struct ReportControls {
     chose_section: bool,
-    showing_notes: bool,
-    showing_app_info: bool,
+    tab: ReportTab,
     raw_target: Option<usize>,
 }
 
@@ -128,9 +136,10 @@ impl ImportWorkspace {
             cx,
             |_, _| ReportControls::default(),
         );
-        let showing_notes = controls.read(cx).showing_notes;
-        let showing_app_info = controls.read(cx).showing_app_info;
-        let showing_metrics = !showing_notes && !showing_app_info;
+        let showing_notes = matches!(controls.read(cx).tab, ReportTab::Notes);
+        let showing_app_info = matches!(controls.read(cx).tab, ReportTab::AppInfo);
+        let showing_capture = matches!(controls.read(cx).tab, ReportTab::Capture);
+        let showing_metrics = matches!(controls.read(cx).tab, ReportTab::Metrics);
         let mut actions = div()
             .flex()
             .flex_wrap()
@@ -200,6 +209,8 @@ impl ImportWorkspace {
                     SECTIONS.len()
                 } else if showing_app_info {
                     SECTIONS.len() + 1
+                } else if showing_capture {
+                    SECTIONS.len() + 2
                 } else {
                     state.section as usize
                 },
@@ -234,16 +245,18 @@ impl ImportWorkspace {
             state.section
         };
         let show_overview = section != MetricSection::Detail;
-        let archive_controls = super::archive::controls(self, section, &scenario, colors, cx);
-        content = content.when(showing_metrics && show_overview, |content| {
-            content.child(archive_controls)
+        content = content.when(showing_capture, |content| {
+            content.child(super::archive::controls(self, &scenario, colors, cx))
         });
-        if showing_metrics && let Some(error) = &state.discovery_error {
+        if !showing_capture && let Some(error) = &state.archive.error {
+            content = content.child(error_text(error.clone(), colors));
+        }
+        if showing_capture && let Some(error) = &state.discovery_error {
             content = content.child(studio::card(colors).flex_shrink_0().child(error_text(
                 language.format(TextKey::MemoryCompareRefreshFailed, &[("error", error)]),
                 colors,
             )));
-        } else if showing_metrics && state.devices.is_empty() {
+        } else if showing_capture && state.devices.is_empty() {
             let message = if state.discovering {
                 TextKey::MemoryCompareRefreshing
             } else {
@@ -256,10 +269,7 @@ impl ImportWorkspace {
             );
         }
 
-        if showing_metrics
-            && show_overview
-            && let Some(session) = &state.session
-        {
+        if showing_capture && let Some(session) = &state.session {
             for (row_index, series_row) in session.series.chunks(2).enumerate() {
                 let mut row = div()
                     .w_full()
@@ -300,6 +310,19 @@ impl ImportWorkspace {
             .flex()
             .flex_wrap()
             .gap(px(metrics::CARD_GAP))
+            .child({
+                let controls = controls.clone();
+                studio::tab_button(
+                    "memory-compare-capture",
+                    language.text(TextKey::MemoryCompareCapture),
+                    showing_capture,
+                    colors,
+                )
+                .on_click(cx.listener(move |_, _, _, cx| {
+                    controls.update(cx, |controls, _| controls.tab = ReportTab::Capture);
+                    cx.notify();
+                }))
+            })
             .children(
                 SECTIONS
                     .into_iter()
@@ -315,8 +338,7 @@ impl ImportWorkspace {
                         .on_click(cx.listener(move |this, _, _, cx| {
                             controls.update(cx, |controls, _| {
                                 controls.chose_section = true;
-                                controls.showing_notes = false;
-                                controls.showing_app_info = false;
+                                controls.tab = ReportTab::Metrics;
                             });
                             this.memory_compare.section = candidate;
                             cx.notify();
@@ -332,10 +354,7 @@ impl ImportWorkspace {
                     colors,
                 )
                 .on_click(cx.listener(move |_, _, _, cx| {
-                    controls.update(cx, |controls, _| {
-                        controls.showing_app_info = true;
-                        controls.showing_notes = false;
-                    });
+                    controls.update(cx, |controls, _| controls.tab = ReportTab::AppInfo);
                     cx.notify();
                 }))
             })
@@ -348,10 +367,7 @@ impl ImportWorkspace {
                     colors,
                 )
                 .on_click(cx.listener(move |_, _, _, cx| {
-                    controls.update(cx, |controls, _| {
-                        controls.showing_notes = true;
-                        controls.showing_app_info = false;
-                    });
+                    controls.update(cx, |controls, _| controls.tab = ReportTab::Notes);
                     cx.notify();
                 }))
             });
@@ -374,6 +390,10 @@ impl ImportWorkspace {
                 ));
             }
             if section == MetricSection::Summary {
+                content = content.when_some(
+                    super::archive::full_summary(self, colors, cx),
+                    |content, summary| content.child(summary),
+                );
                 content = content.child(accounting_panel(
                     session,
                     section,
@@ -2317,10 +2337,12 @@ mod tests {
             .unwrap();
         let section = source.find("let section = if").unwrap();
         let archive = source
-            .find("super::archive::controls(self, section, &scenario, colors, cx)")
+            .find("super::archive::full_summary(self, colors, cx)")
             .unwrap();
         assert!(section < archive);
         assert!(source[section..archive].contains("keys.iter().next().map_or(state.section"));
+        assert!(source[section..archive].contains("if section == MetricSection::Summary {"));
+        assert_eq!(source.matches("super::archive::full_summary(").count(), 1);
     }
 
     #[::core::prelude::v1::test]
@@ -2331,7 +2353,6 @@ mod tests {
             .unwrap();
         let workspace = source.split_once("fn comparison_notes(").unwrap().0;
         assert!(workspace.contains("let show_overview = section != MetricSection::Detail"));
-        assert!(workspace.contains("showing_metrics && show_overview"));
         let controls = workspace.split_once("if show_overview {").unwrap().1;
         assert!(
             controls.starts_with("\n                content = content.child(analysis_controls(")
@@ -2340,9 +2361,8 @@ mod tests {
             .split_once("if section == MetricSection::Summary {")
             .unwrap()
             .1;
-        assert!(
-            accounting.starts_with("\n                content = content.child(accounting_panel(")
-        );
+        assert!(accounting.contains("super::archive::full_summary(self, colors, cx)"));
+        assert!(accounting.contains("content = content.child(accounting_panel("));
         let charts = workspace
             .split_once("else if section != MetricSection::Summary {")
             .unwrap()
@@ -2531,11 +2551,14 @@ mod tests {
         assert!(tabs.find("SECTIONS").unwrap() < app_info);
         assert!(app_info < tabs.find("\"memory-compare-notes\"").unwrap());
         assert!(tabs.contains("showing_metrics && section == candidate"));
-        assert!(tabs.contains("controls.showing_app_info = true"));
-        assert!(tabs.contains("controls.showing_app_info = false"));
-        assert!(tabs.contains("controls.showing_notes = false"));
-        assert!(tabs.contains("controls.showing_notes = true"));
-        assert!(workspace.contains("let showing_metrics = !showing_notes && !showing_app_info"));
+        for tab in ["Metrics", "Capture", "AppInfo", "Notes"] {
+            assert!(tabs.contains(&format!("controls.tab = ReportTab::{tab}")));
+        }
+        assert!(
+            workspace.contains(
+                "let showing_metrics = matches!(controls.read(cx).tab, ReportTab::Metrics)"
+            )
+        );
         assert!(workspace.contains("if showing_app_info {"));
         assert_eq!(
             Language::SimplifiedChinese.text(TextKey::MemoryCompareAppInfo),
@@ -2550,6 +2573,73 @@ mod tests {
             "说明"
         );
         assert_eq!(Language::English.text(TextKey::MemoryCompareNotes), "Notes");
+    }
+
+    #[::core::prelude::v1::test]
+    fn capture_tab_exclusively_owns_recording_controls_and_device_status_cards() {
+        let source = include_str!("view.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap();
+        let (capture, metrics) = source.split_once("let tabs = div()").unwrap();
+        assert_eq!(source.matches("super::archive::controls(").count(), 1);
+        assert_eq!(source.matches("series_card(\n").count(), 2); // call and function definition
+        assert!(capture.contains("content = content.when(showing_capture, |content|"));
+        assert!(
+            capture
+                .contains("content.child(super::archive::controls(self, &scenario, colors, cx))")
+        );
+        assert!(capture.contains("if showing_capture && let Some(session) = &state.session {"));
+        assert!(!capture.contains("showing_metrics && show_overview"));
+        assert!(
+            !metrics
+                .split("fn application_info(")
+                .next()
+                .unwrap()
+                .contains("series_card(")
+        );
+        assert!(
+            metrics.find("\"memory-compare-capture\"").unwrap() < metrics.find("SECTIONS").unwrap()
+        );
+        assert!(metrics.contains("controls.tab = ReportTab::Capture"));
+        assert!(metrics.contains("controls.tab = ReportTab::Metrics"));
+        assert_eq!(
+            Language::SimplifiedChinese.text(TextKey::MemoryCompareCapture),
+            "采集与设备"
+        );
+        assert_eq!(
+            Language::English.text(TextKey::MemoryCompareCapture),
+            "Capture & devices"
+        );
+        assert!(source.contains("#[default]\n    Metrics,"));
+        let metric_sections = [
+            MetricSection::Summary,
+            MetricSection::Detail,
+            MetricSection::Objects,
+            MetricSection::Sql,
+            MetricSection::Budget,
+        ];
+        assert_eq!(SECTIONS.map(|(section, _)| section), metric_sections);
+    }
+
+    #[::core::prelude::v1::test]
+    fn diagnosis_rejection_remains_visible_outside_capture_without_recording_controls() {
+        let source = include_str!("view.rs")
+            .split("#[cfg(test)]")
+            .next()
+            .unwrap();
+        let feedback = source
+            .split_once("if !showing_capture && let Some(error) = &state.archive.error {")
+            .unwrap()
+            .1
+            .split_once("\n        }")
+            .unwrap()
+            .0;
+        assert!(feedback.contains("content = content.child(error_text(error.clone(), colors))"));
+        assert!(!feedback.contains("archive::controls"));
+        assert!(!feedback.contains("series_card"));
+        let archive = include_str!("archive.rs");
+        assert!(archive.contains("TextKey::MemoryCompareScenarioRequired"));
     }
 
     #[::core::prelude::v1::test]
