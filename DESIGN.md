@@ -9,6 +9,14 @@
 - At short window heights the top context scrolls within a bounded viewport (42% of window height, clamped to 160–320px), keeping actual hotspot rows reachable instead of squeezing them below the table header. Wide windows remain content-height driven.
 - Verification: lock existing allocation/stack behavior with focused regressions before styling, then test Native-only presentation boundaries and full-filter metrics. Compare native-window empty/loaded screenshots in wide/narrow light/dark English/Chinese configurations. Synthetic traces validate UI only, not device capture accuracy or production performance.
 
+## Allocation Impact Timeline (2026-12-04)
+
+- Native/ART allocation impact uses a compact shared-axis timeline above a selected-track event table, not interleaved lane counts and prose dumps. Keep the neutral Studio palette and 16/13/11 typography.
+- Snapshot observations, GC activity, main-thread running/runnable, and actual Surface frames share one relative-millisecond ruler and aligned grid. Give each signal a stable semantic color, a textual label, a count, and explicit unavailable/incomplete states; color is never the only distinction.
+- Track labels and event markers are focusable controls. Hover exposes timing and source labels; selection links markers to paginated event details without changing the source UPID/window. Retain all returned events and existing query caps; do not invent absent signals.
+- Keep frame durations intact and GC activity distinct from stop-the-world pause. Time overlap remains correlation, not causation. Snapshot bars show sampled positive allocation deltas, not allocation timestamps or live heap size.
+- Evidence summary and warnings stay compact; use unframed sections and one horizontal scroll surface for narrow windows. Timeline selection resets with source/window changes, and asynchronous generation/cancellation guards remain unchanged.
+
 ## Source of truth
 - Status: Active
 - Last refreshed: 2026-12-04
@@ -1409,6 +1417,9 @@ client (GPUI's default is a null client), so any provider request failed with
   Explicitly identify shared process address-space stack accounting, not an
   individual thread's stack allocation, resident memory or actual usage. Keep
   legacy per-thread manifest fields readable without changing their raw values.
+- Comprehensive export retains the manifest and verified artifacts as a session
+  directory, with source units and legacy metadata intact. It does not currently
+  produce an HTML report; HTML report export belongs to Live Compare.
 
 ### Scenario Diagnosis Trends (2026-12-04)
 
@@ -1426,6 +1437,19 @@ client (GPUI's default is a null client), so any provider request failed with
 
 ### Allocation Investigation Workspace (2026-12-03)
 
+- Allocation flame graphs also reuse CPU's shared Flame Graph presentation:
+  category-based Photon colors, 16px bottom-up rows, 10px labels, even device-pixel
+  X edges and the same gap/inset/background/text rules. Initialize bottom scroll
+  in prepaint once per scope or zoom, never with a delayed first-frame jump.
+  Keep allocation-byte widths, UPID/heap/callsite zoom, Reset, tooltips and
+  keyboard-accessible blocks; do not relabel allocation weights as CPU time.
+- Call trees reuse CPU's shared Studio call-tree primitives: 16px rows, 11px
+  supporting text, fixed metric columns, disclosure/category/name/module layout,
+  striped/selected rows and bordered panel. Use the same virtual-list pattern,
+  fixed header and independently visible vertical/shared horizontal scrollbars;
+  do not squeeze expanded rows into the viewport. Allocation metrics remain
+  bytes and counts, not CPU samples or time. Preserve UPID/heap identity and
+  whole-row expansion, and reset selection/scroll state on scope changes.
 - Native and ART results use a dense hotspot table and a resizable call-stack
   detail pane, not one expanding card per callsite. Each pane scrolls separately.
   Keep table headers fixed, units readable and numeric columns right-aligned.
@@ -1604,12 +1628,18 @@ client (GPUI's default is a null client), so any provider request failed with
   its bound device order instead of substituting the discovery list.
   Only this top table uses 4px outer padding and 2px vertical cell padding;
   retain the shared 8px horizontal spacing, typography and other table density.
+  HTML applies the same compact padding and `-` placeholder only to its overall
+  table; keep other comparison tables' unavailable representation unchanged.
   Values refresh from the newest observation, irrespective of the active section.
   Center table header titles and device labels horizontally, including the
   grouped PSS headers; keep numeric data cells right-aligned for comparison.
   Desktop and report charts reserve a Y-axis gutter with a visible axis and
   labeled zero, midpoint and maximum ticks. Memory ticks display MiB; counts keep
   count units. Labels and curves share one scale; empty/tiny ranges stay legible.
+  HTML X axes label the window start, midpoint and end in seconds, positioned
+  at the left, center and right plot bounds, including an empty or zero-length window.
+  Keep report charts at least 480px wide inside a local horizontal scroller so
+  narrow content panes do not reduce axis labels below the supporting text tier.
   An unavailable value is not zero; leave a gap rather than joining across a failure.
 - Start with one or more selected device/process pairs: one device monitors,
   multiple devices retain side-by-side observation. Start a new history

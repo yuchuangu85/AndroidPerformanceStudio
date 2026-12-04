@@ -407,11 +407,14 @@ fn render_overall(html: &mut BoundedHtml, session: &Session, language: Language)
             html,
             &format!("Total {measure}"),
             session.series.iter().map(|series| {
-                metric_text(
-                    series.current_value(&key).map(i128::from),
-                    key.unit,
-                    false,
-                    language,
+                Some(
+                    metric_text(
+                        series.current_value(&key).map(i128::from),
+                        key.unit,
+                        false,
+                        language,
+                    )
+                    .unwrap_or_else(|| "-".to_owned()),
                 )
             }),
         )?;
@@ -714,7 +717,7 @@ fn render_metric(
     let scale = SignedAxisScale::new(minimum, maximum, key.unit);
     write!(
         html,
-        r#"<article><h3>{} / {} <small>({})</small></h3><svg viewBox="0 0 760 210" role="img"><title>{} / {} · {}</title><text class="axis-unit" x="182" y="12" text-anchor="end">{}</text><path class="axis" d="M190 24V168H744"/>"#,
+        r#"<article><h3>{} / {} <small>({})</small></h3><div class="chart-viewport"><svg viewBox="0 0 760 210" role="img"><title>{} / {} · {}</title><text class="axis-unit" x="182" y="12" text-anchor="end">{}</text><path class="axis" d="M190 24V168H744"/>"#,
         Esc(&key.category),
         Esc(&key.measure),
         Esc(unit),
@@ -747,12 +750,17 @@ fn render_metric(
         let zero = 168. - 144. * scale.fraction(0);
         write!(html, r#"<path class="zero-axis" d="M190 {zero}H744"/>"#)?;
     }
-    write!(
-        html,
-        r#"<text x="190" y="197">{}</text><text x="744" y="197" text-anchor="end">{}</text>"#,
-        Time(first),
-        Time(last)
-    )?;
+    for (time, x, anchor) in [
+        (first, 190, "start"),
+        (first + last.saturating_sub(first) / 2, 467, "middle"),
+        (last, 744, "end"),
+    ] {
+        write!(
+            html,
+            r#"<path class="axis" d="M{x} 168v6"/><text class="x-tick" x="{x}" y="197" text-anchor="{anchor}">{}</text>"#,
+            Time(time),
+        )?;
+    }
     for (index, device) in series.iter().enumerate() {
         if !window_samples(device, window)
             .any(|point| metric_value(device, key, point, session.analysis.mode).is_some())
@@ -789,7 +797,7 @@ fn render_metric(
         let x = plot_x(cursor, first, last);
         write!(html, r#"<path class="shared-cursor" d="M{x} 24V168"/>"#)?;
     }
-    html.write_str("</svg>")?;
+    html.write_str("</svg></div>")?;
     render_metric_analysis(html, session, key, statistics_range, elapsed, language)?;
     html.write_str("</article>")
 }
@@ -1200,8 +1208,8 @@ body:not(:has(.report-panel:target)) #nav-summary,body:has(#capture:target) #nav
 @media print{html,body{height:auto;overflow:visible}.report-shell{display:block;height:auto;overflow:visible}.report-nav{display:none}.report-content{overflow:visible}.report-content>.analysis-context{display:block}.report-content .report-panel,#summary,.report-content:has(.report-panel:target) .report-panel{display:block}}
 section,article,details{margin:16px 0}article,details,.table{background:white;border:1px solid #dbe3ef;border-radius:8px}article,details{padding:12px}article h3{margin:0}article .table{border:0}.table{overflow:auto}.metric-grid{display:grid;grid-template-columns:repeat(auto-fit,minmax(min(100%,var(--metric-min-width)),1fr));gap:16px;align-items:start}.metric-grid article{min-width:0;margin:0}.objects-table{margin-top:16px}
 .detail-group{min-width:0;margin-top:24px;padding-top:8px;border-top:1px solid #cbd5e1}.detail-group>h3{margin:8px 0 16px;font-size:18px}.detail-source{min-width:0;margin:16px 0}.detail-source-label{margin:0 0 12px;font-size:15px;color:#475569}
-table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}th,td{text-align:left;padding:8px 12px;border-bottom:1px solid #e2e8f0;min-width:70px;overflow-wrap:anywhere}.comparison-table{table-layout:fixed;min-width:calc(var(--columns)*144px)}.comparison-table thead th{text-align:center;background:#f4f4f5;font-weight:600}.comparison-table tbody td{text-align:right;overflow-wrap:normal;word-break:normal}.comparison-table thead tr:first-child th:first-child,.comparison-table tbody th{width:170px}.comparison-table th,.comparison-table td{border-right:1px solid #e2e8f0}.device-name{display:inline-flex;align-items:center;justify-content:center;max-width:100%}.device-name .swatch{flex-shrink:0}.notes-card li{padding-left:4px;margin:12px 0;line-height:1.6}
-svg{display:block;width:100%;height:auto}svg text{fill:#475569;font-size:18px}.y-tick{font-size:22px;font-variant-numeric:tabular-nums}.axis-unit{font-size:18px}.axis,.grid,.series{fill:none}.axis{stroke:#64748b}.grid{stroke:#e2e8f0}.selected-range{fill:#d6e4fc;fill-opacity:.45}.shared-cursor{stroke:#334155;stroke-width:1.5;stroke-dasharray:4 3;fill:none}.zero-axis{stroke:#64748b;stroke-dasharray:3 3;fill:none}.series{stroke-width:2;stroke-linejoin:round;stroke-linecap:round}.swatch{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px}
+table{border-collapse:collapse;width:100%;font-variant-numeric:tabular-nums}th,td{text-align:left;padding:8px 12px;border-bottom:1px solid #e2e8f0;min-width:70px;overflow-wrap:anywhere}.comparison-table{table-layout:fixed;min-width:calc(var(--columns)*144px)}.comparison-table thead th{text-align:center;background:#f4f4f5;font-weight:600}.comparison-table tbody td{text-align:right;overflow-wrap:normal;word-break:normal}.comparison-table thead tr:first-child th:first-child,.comparison-table tbody th{width:170px}.comparison-table th,.comparison-table td{border-right:1px solid #e2e8f0}.overall-values{padding:4px}.overall-values th,.overall-values td{padding:2px 8px}.device-name{display:inline-flex;align-items:center;justify-content:center;max-width:100%}.device-name .swatch{flex-shrink:0}.notes-card li{padding-left:4px;margin:12px 0;line-height:1.6}
+svg{display:block;width:100%;height:auto}.chart-viewport{max-width:100%;overflow-x:auto}.chart-viewport svg{min-width:480px}svg text{fill:#475569;font-size:18px}.y-tick{font-size:22px;font-variant-numeric:tabular-nums}.axis-unit{font-size:18px}.axis,.grid,.series{fill:none}.axis{stroke:#64748b}.grid{stroke:#e2e8f0}.selected-range{fill:#d6e4fc;fill-opacity:.45}.shared-cursor{stroke:#334155;stroke-width:1.5;stroke-dasharray:4 3;fill:none}.zero-axis{stroke:#64748b;stroke-dasharray:3 3;fill:none}.series{stroke-width:2;stroke-linejoin:round;stroke-linecap:round}.swatch{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px}
 summary{cursor:pointer;font-weight:600}pre{white-space:pre-wrap;overflow:auto;max-height:32em;background:#f1f5f9;padding:10px}
 .raw-comparison{max-width:100%;overflow-x:auto}.raw-grid{display:flex;flex-wrap:nowrap;gap:16px;align-items:start}.raw-device{flex:1 0 520px;min-width:520px;min-inline-size:520px;margin:0;overflow:hidden}.raw-device summary,.raw-process{overflow-wrap:anywhere}.raw-device pre{white-space:pre;overflow-wrap:normal;word-break:normal;tab-size:8;font:12px/1.5 ui-monospace,Consolas,monospace;overflow:auto;max-height:none;margin-bottom:0}
 "#;
@@ -1670,7 +1678,7 @@ mod tests {
     }
 
     #[test]
-    fn exported_charts_include_three_readable_y_ticks_and_units() {
+    fn exported_charts_include_three_numeric_ticks_on_both_axes_and_units() {
         let mut session = session(2);
         let key = key(MetricSection::Detail, "Total");
         session.series[0]
@@ -1686,6 +1694,79 @@ mod tests {
         );
         assert!(html.contains("viewBox=\"0 0 760 210\""));
         assert!(html.contains("M190 24V168H744"));
+        assert!(html.contains("<div class=\"chart-viewport\"><svg"));
+        assert!(CSS.contains(".chart-viewport{max-width:100%;overflow-x:auto}"));
+        assert!(CSS.contains(".chart-viewport svg{min-width:480px}"));
+        assert_eq!(html.matches("class=\"x-tick\"").count(), 3);
+        assert!(html.contains("x=\"190\" y=\"197\" text-anchor=\"start\">0.000 s</text>"));
+        assert!(html.contains("x=\"467\" y=\"197\" text-anchor=\"middle\">1.000 s</text>"));
+        assert!(html.contains("x=\"744\" y=\"197\" text-anchor=\"end\">2.000 s</text>"));
+        for (elapsed, start, middle, end) in [
+            (Duration::ZERO, "0.000 s", "0.000 s", "0.000 s"),
+            (
+                Duration::from_secs(300),
+                "180.000 s",
+                "240.000 s",
+                "300.000 s",
+            ),
+        ] {
+            let mut output = BoundedHtml(String::new());
+            let key = pss_key(MetricSection::Detail, "No current data");
+            render_metric(
+                &mut output,
+                &session,
+                &key,
+                &(elapsed.saturating_sub(HISTORY_WINDOW)..=elapsed),
+                session.display_range(elapsed),
+                elapsed,
+                Language::English,
+            )
+            .unwrap();
+            for (x, anchor, label) in [
+                (190, "start", start),
+                (467, "middle", middle),
+                (744, "end", end),
+            ] {
+                assert!(output.0.contains(&format!(
+                    "x=\"{x}\" y=\"197\" text-anchor=\"{anchor}\">{label}</text>"
+                )));
+            }
+        }
+    }
+
+    #[test]
+    fn overall_missing_values_use_dash_without_losing_zero_or_reusing_old_successes() {
+        let mut session = session(3);
+        let total = pss_key(MetricSection::Summary, "Total");
+        session.series[0]
+            .samples
+            .push_back(sample(1, Some(BTreeMap::from([(total.clone(), 0)]))));
+        session.series[1].samples.extend([
+            sample(1, Some(BTreeMap::from([(total, 8192)]))),
+            sample(2, None),
+        ]);
+        for language in [Language::English, Language::SimplifiedChinese] {
+            let html = render_html(&session, Duration::from_secs(3), language).unwrap();
+            let overall = html
+                .split("class=\"table overall-values\"")
+                .nth(1)
+                .unwrap()
+                .split("</table>")
+                .next()
+                .unwrap();
+            assert!(
+                overall.contains(
+                    "<th scope=\"row\">Total PSS</th><td>0.00 MiB</td><td>-</td><td>-</td>"
+                )
+            );
+            for measure in ["RSS", "Swap PSS"] {
+                assert!(overall.contains(&format!(
+                    "<th scope=\"row\">Total {measure}</th><td>-</td><td>-</td><td>-</td>"
+                )));
+            }
+            assert!(!overall.contains("&mdash;"));
+            assert!(!overall.contains("8.00 MiB"));
+        }
     }
 
     fn pss_key(section: MetricSection, category: &str) -> MetricKey {
@@ -2210,6 +2291,8 @@ mod tests {
             .split("</table>")
             .next()
             .unwrap();
+        assert!(CSS.contains(".overall-values{padding:4px}"));
+        assert!(CSS.contains(".overall-values th,.overall-values td{padding:2px 8px}"));
         assert_eq!(overall.matches("class=\"device-name\"").count(), 2);
         assert!(overall.contains("<th scope=\"col\">Name</th>"));
         assert!(

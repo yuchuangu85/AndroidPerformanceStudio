@@ -6,7 +6,16 @@ use crate::import_timing::ImportTiming;
 use crate::notifications::{NoticeSnapshot, NoticeSource};
 use crate::shell::menubar::MenuGroup;
 use crate::simpleperf_tool::{discover_simpleperf, executable_file};
+use crate::studio::call_tree;
+#[cfg(test)]
+use crate::studio::call_tree::{
+    FirefoxChartCategory, firefox_chart_category, firefox_chart_color_values,
+};
+use crate::studio::flame_graph::{
+    self, background as firefox_chart_background, text_color as firefox_chart_text_color,
+};
 use crate::studio::{self, StudioColors};
+
 use aps_capture::CaptureState;
 use aps_contracts::{
     ArtifactCompleteness, ArtifactId, Capabilities, CapabilityId, CaptureArtifact, ClockDomain,
@@ -60,8 +69,7 @@ const SIMPLEPERF_MAGIC: &[u8; 10] = b"SIMPLEPERF";
 const CHART_WIDTH_PX: f32 = 1024.0;
 const CHART_ROW_HEIGHT_PX: f32 = 18.0;
 /// Official Firefox Profiler flame-graph row height and text metrics.
-const FLAME_ROW_HEIGHT_PX: f32 = 16.0;
-const FLAME_FONT_SIZE: f32 = 10.0;
+const FLAME_ROW_HEIGHT_PX: f32 = flame_graph::ROW_HEIGHT;
 const TIMELINE_BUCKETS: usize = 160;
 /// The official Firefox Profiler expanded thread track draws an empty 6 px
 /// marker lane, a 25 px activity graph, a 1 px gap and a 5 px sample strip.
@@ -127,7 +135,7 @@ impl std::fmt::Display for CpuError {
         formatter.write_str(self)
     }
 }
-const TREE_ROW_HEIGHT: f32 = 16.0;
+const TREE_ROW_HEIGHT: f32 = call_tree::ROW_HEIGHT;
 
 /// Firefox-style transform operations applied to the flame graph and call tree.
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -2678,13 +2686,6 @@ impl CpuWorkspace {
                 continue;
             };
             let is_selected = selected.as_deref() == Some(row.id.as_str());
-            let background = if is_selected {
-                colors.accent
-            } else if visible_index % 2 == 1 {
-                colors.panel.blend(colors.toolbar.alpha(0.62))
-            } else {
-                colors.panel
-            };
             let foreground = if is_selected {
                 colors.accent_text
             } else {
@@ -2714,13 +2715,7 @@ impl CpuWorkspace {
             let inclusive = format_count(row.inclusive_weight);
             let own = format_count(row.self_weight);
             let samples = format_count(row.sample_count);
-            let mut function = div()
-                .flex()
-                .items_center()
-                .gap(px(2.))
-                .flex_1()
-                .min_w_0()
-                .pl(px((depth.saturating_mul(10).min(400)) as f32));
+            let mut function = call_tree::function(depth);
             if has_children {
                 function = function.child(
                     div()
@@ -2765,22 +2760,28 @@ impl CpuWorkspace {
                 );
             }
             rendered.push(
-                div()
+                call_tree::row(&colors, visible_index, is_selected)
                     .id(("cpu-call-tree-row", row_index))
-                    .h(px(TREE_ROW_HEIGHT))
-                    .w_full()
-                    .flex()
-                    .items_center()
-                    .bg(background)
-                    .cursor_pointer()
                     .on_click(cx.listener(move |this, _, window, cx| {
                         window.focus(&this.tree_focus, cx);
                         this.select_row(select_id.clone(), cx);
                     }))
-                    .child(table_value(percent, 95., foreground))
-                    .child(table_value(inclusive, 70., foreground))
-                    .child(table_value(own, 70., foreground))
-                    .child(table_value(samples, 64., foreground))
+                    .child(table_value(
+                        percent,
+                        call_tree::COLUMN_WIDTHS[0],
+                        foreground,
+                    ))
+                    .child(table_value(
+                        inclusive,
+                        call_tree::COLUMN_WIDTHS[1],
+                        foreground,
+                    ))
+                    .child(table_value(own, call_tree::COLUMN_WIDTHS[2], foreground))
+                    .child(table_value(
+                        samples,
+                        call_tree::COLUMN_WIDTHS[3],
+                        foreground,
+                    ))
                     .child(function)
                     .into_any_element(),
             );
@@ -5387,15 +5388,7 @@ fn visible_row_indices(rows: &[QueryRow], collapsed: &BTreeSet<String>) -> Vec<u
 }
 
 fn table_value(text: impl Into<SharedString>, width: f32, color: Rgba) -> Div {
-    div()
-        .w(px(width))
-        .flex_shrink_0()
-        .px(px(5.))
-        .text_size(px(studio::FONT_SUPPORTING))
-        .text_color(color)
-        .whitespace_nowrap()
-        .text_ellipsis()
-        .child(crate::studio::selectable(text.into()))
+    call_tree::value(text, width, color)
 }
 
 fn call_tree_panel(
@@ -5446,38 +5439,16 @@ fn call_tree_panel(
         )
         .child(div().flex_1())
         .child(studio::dense_label(count_label, colors.secondary_text));
-    let header = studio::table_header_row(colors)
-        .child(studio::table_header_cell(
-            Some(95.),
-            format!("{} %", lang.text(TextKey::CpuCallTreeTotal)),
-            colors,
-        ))
-        .child(studio::table_header_cell(
-            Some(70.),
-            lang.text(TextKey::CpuDetailsInclusive),
-            colors,
-        ))
-        .child(studio::table_header_cell(
-            Some(70.),
-            lang.text(TextKey::CpuDetailsSelf),
-            colors,
-        ))
-        .child(studio::table_header_cell(
-            Some(64.),
-            lang.text(TextKey::CpuKpiSamples),
-            colors,
-        ))
-        .child(
-            div()
-                .flex_1()
-                .min_w_0()
-                .text_size(px(studio::FONT_SUPPORTING))
-                .font_weight(FontWeight::SEMIBOLD)
-                .text_color(colors.secondary_text)
-                .child(crate::studio::selectable(
-                    lang.text(TextKey::CpuCallTreeFunction),
-                )),
-        );
+    let header = call_tree::header(
+        [
+            format!("{} %", lang.text(TextKey::CpuCallTreeTotal)).into(),
+            lang.text(TextKey::CpuDetailsInclusive).into(),
+            lang.text(TextKey::CpuDetailsSelf).into(),
+            lang.text(TextKey::CpuKpiSamples).into(),
+            lang.text(TextKey::CpuCallTreeFunction).into(),
+        ],
+        colors,
+    );
     // One horizontal scroller owns the header and the rows together so they stay
     // aligned while the tree pans sideways; the rows keep their own vertical
     // virtual list inside it. The content width is the longest rendered row so
@@ -5504,17 +5475,8 @@ fn call_tree_panel(
         })
         .child(toolbar)
         .child(
-            div()
+            call_tree::panel(colors)
                 .id("cpu-call-tree")
-                .relative()
-                .flex_1()
-                .min_h_0()
-                .w_full()
-                .bg(colors.panel)
-                .border_1()
-                .border_color(colors.border)
-                .rounded(px(studio::metrics::PANEL_RADIUS))
-                .overflow_hidden()
                 .track_focus(&ws.tree_focus)
                 .on_key_down(cx.listener(|this, event: &KeyDownEvent, window, cx| {
                     this.handle_call_tree_key(event, window, cx);
@@ -5568,45 +5530,27 @@ fn call_tree_panel(
         .into_any_element()
 }
 
-/// Fixed metric columns of a call-tree row (total %, inclusive, self, samples).
-const CALL_TREE_FIXED_COLUMNS: f32 = 95. + 70. + 70. + 64.;
 /// Header row height, used only to keep the vertical scrollbar below it.
-const CALL_TREE_HEADER_HEIGHT: f32 = 28.;
-/// Dense supporting font width estimate for the horizontally scrolled labels.
-const CALL_TREE_TEXT_WIDTH_ESTIMATE: f32 = 8.;
-const CALL_TREE_CATEGORY_SWATCH_SIZE: f32 = 10.;
-const CALL_TREE_CATEGORY_SWATCH_MARGIN: f32 = 2.;
+const CALL_TREE_HEADER_HEIGHT: f32 = call_tree::HEADER_HEIGHT;
+#[cfg(test)]
+const CALL_TREE_CATEGORY_SWATCH_SIZE: f32 = call_tree::CATEGORY_SWATCH_SIZE;
+#[cfg(test)]
+const CALL_TREE_CATEGORY_SWATCH_MARGIN: f32 = call_tree::CATEGORY_SWATCH_MARGIN;
 
-/// Longest call-tree row: metric columns plus depth indent, disclosure toggle and
-/// category swatch, symbol and path label. Over-estimating only adds empty scroll
-/// range; under-estimating would clip the longest name.
 fn call_tree_content_width(rows: &[QueryRow]) -> f32 {
     rows.iter()
         .map(|row| {
-            let label_width = (row.name.chars().count() + row.resource.chars().count()) as f32
-                * CALL_TREE_TEXT_WIDTH_ESTIMATE;
-            CALL_TREE_FIXED_COLUMNS
-                + row.depth.saturating_mul(10).min(400) as f32
-                + 18.
-                + CALL_TREE_CATEGORY_SWATCH_SIZE
-                + 2. * CALL_TREE_CATEGORY_SWATCH_MARGIN
-                + 2.
-                + 10.
-                + 8.
-                + 40.
-                + label_width
+            call_tree::row_content_width(
+                row.depth,
+                row.name.chars().count(),
+                row.resource.chars().count(),
+            )
         })
         .fold(0.0, f32::max)
 }
 
 fn call_tree_category_swatch(dark: bool, name: &str, resource: &str) -> Div {
-    let (_, _, hex) = firefox_chart_color_values(dark, name, resource, true);
-    div()
-        .size(px(CALL_TREE_CATEGORY_SWATCH_SIZE))
-        .flex_shrink_0()
-        .mx(px(CALL_TREE_CATEGORY_SWATCH_MARGIN))
-        .rounded(px(1.))
-        .bg(rgb(hex))
+    call_tree::category_swatch(dark, name, resource)
 }
 
 fn top_functions_panel(
@@ -6059,68 +6003,6 @@ enum ChartMode {
     Stack,
 }
 
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum FirefoxChartCategory {
-    UserOrNative,
-    Kernel,
-    Runtime,
-    OffCpu,
-}
-
-/// Match the category identity used by the bundled Firefox Profiler exporter:
-/// User/Native is yellow, Kernel is orange, DEX/OAT/JIT is green, and the
-/// scheduler pseudo-frame is Off-CPU blue.
-fn firefox_chart_category(label: &str, resource: &str) -> FirefoxChartCategory {
-    if (resource.contains("kallsyms") || resource.ends_with(".ko"))
-        && (label == "__schedule" || label.starts_with("__schedule "))
-    {
-        FirefoxChartCategory::OffCpu
-    } else if resource.contains("kallsyms") || resource.ends_with(".ko") {
-        FirefoxChartCategory::Kernel
-    } else if resource.ends_with(".vdex")
-        || resource.ends_with(".oat")
-        || resource == "[JIT app cache]"
-    {
-        FirefoxChartCategory::Runtime
-    } else {
-        FirefoxChartCategory::UserOrNative
-    }
-}
-
-/// Return Firefox Profiler's Photon fill values as (normal RGB, normal alpha,
-/// highlighted RGB). These values mirror `utils/colors.ts` and
-/// `res/css/categories.css` in the bundled profiler.
-fn firefox_chart_color_values(
-    dark: bool,
-    label: &str,
-    resource: &str,
-    highlighted: bool,
-) -> (u32, f32, u32) {
-    let category = firefox_chart_category(label, resource);
-    let (light, dark_hex, normal_alpha, highlighted_light, highlighted_dark) = match category {
-        FirefoxChartCategory::UserOrNative => {
-            (0xffe900, 0xbe9b00, (0x70u8, 0x85u8), 0xffe129, 0xbe9b00)
-        }
-        FirefoxChartCategory::Kernel => (0xff9400, 0xd76e00, (0x60, 0x60), 0xff9400, 0xd76e00),
-        FirefoxChartCategory::Runtime => (0x12bc00, 0x058b00, (0x60, 0x60), 0x12bc00, 0x058b00),
-        FirefoxChartCategory::OffCpu => (0x0060df, 0x0060df, (0x60, 0x60), 0x0060df, 0x0060df),
-    };
-    let alpha = if highlighted {
-        1.0
-    } else {
-        f32::from(if dark { normal_alpha.1 } else { normal_alpha.0 }) / 255.0
-    };
-    (
-        if dark { dark_hex } else { light },
-        alpha,
-        if dark {
-            highlighted_dark
-        } else {
-            highlighted_light
-        },
-    )
-}
-
 fn transform_label(lang: Language, op: &TransformOp) -> String {
     match op {
         TransformOp::Focus(name) => lang.format(TextKey::CpuTransformFocusChip, &[("name", name)]),
@@ -6277,12 +6159,7 @@ fn chart_scroll(
 }
 
 fn chart_content_size(viewport: Size<Pixels>, graph_height: f32) -> Size<Pixels> {
-    size(
-        viewport.width.max(px(1.)),
-        px(f32::from(viewport.height)
-            .max(graph_height)
-            .clamp(48.0, 4000.0)),
-    )
+    flame_graph::content_size(viewport, graph_height)
 }
 
 fn chart_initial_offset(
@@ -6290,38 +6167,13 @@ fn chart_initial_offset(
     content: Size<Pixels>,
     viewport: Size<Pixels>,
 ) -> Point<Pixels> {
-    let y = if mode == ChartMode::Flame {
-        -(content.height - viewport.height).max(px(0.))
+    if mode == ChartMode::Flame {
+        flame_graph::initial_offset(content, viewport)
     } else {
-        px(0.)
-    };
-    point(px(0.), y)
-}
-
-/// Official Firefox Profiler foreground and background values.
-fn firefox_chart_background(dark: bool) -> Rgba {
-    if dark { rgb(0x18181a) } else { rgb(0xffffff) }
-}
-
-fn firefox_chart_foreground(dark: bool) -> Rgba {
-    if dark { rgb(0xededf0) } else { rgb(0x000000) }
-}
-
-/// Selected stack-chart text follows the category style, not the app accent:
-/// yellow keeps dark text, the opaque orange/green/blue fills use white.
-fn firefox_chart_text_color(dark: bool, label: &str, resource: &str, highlighted: bool) -> Rgba {
-    if !highlighted {
-        return firefox_chart_foreground(dark);
-    }
-    match firefox_chart_category(label, resource) {
-        FirefoxChartCategory::UserOrNative => firefox_chart_foreground(dark),
-        _ => rgb(0xffffff),
+        point(px(0.), px(0.))
     }
 }
 
-/// Official flame boxes snap to even device pixels, inset the right edge by
-/// 0.8 device pixels and leave one device pixel between rows. The frame stores
-/// top-down depth; the official default lays the root out at the bottom.
 fn flame_box_rect(
     block: &ChartBlock,
     frame_width: f32,
@@ -6330,21 +6182,16 @@ fn flame_box_rect(
     graph_height: f32,
     scale: f32,
 ) -> (f32, f32, f32, f32) {
-    let left = block.x / frame_width * display_width;
-    let right = (block.x + block.width) / frame_width * display_width;
-    let top_offset = (display_height - graph_height).max(0.);
-    let top = top_offset + graph_height - block.y - block.height;
-    let bottom = top + block.height;
-    let scale = scale.max(1.);
-    let left = (left * scale / 2.).round() * 2.;
-    let right = (((right * scale / 2.).round()) * 2. - 0.8).max(left);
-    let top = (top * scale).round();
-    let bottom = ((bottom * scale).round() - 1.).max(top);
-    (
-        left / scale,
-        top / scale,
-        (right - left).max(0.) / scale,
-        (bottom - top).max(1.) / scale,
+    flame_graph::box_rect(
+        Bounds {
+            origin: point(block.x, block.y),
+            size: size(block.width, block.height),
+        },
+        frame_width,
+        display_width,
+        display_height,
+        graph_height,
+        scale,
     )
 }
 
@@ -6403,17 +6250,12 @@ fn block_color(
             .accent
             .blend(rgb(0xffffff).alpha(if colors.dark { 0.30 } else { 0.10 }));
     }
-    let (hex, alpha, highlighted_hex) = firefox_chart_color_values(
+    flame_graph::function_color(
         colors.dark,
         &block.label,
         &block.resource,
         selected || hovered,
-    );
-    if selected || hovered {
-        rgb(highlighted_hex)
-    } else {
-        rgb(hex).alpha(alpha)
-    }
+    )
 }
 
 fn chart_canvas(
@@ -6649,7 +6491,11 @@ fn chart_canvas(
                 block.height,
             )
         };
-        let minimum_width = if flame { 32.0 } else { 24.0 };
+        let minimum_width = if flame {
+            flame_graph::MIN_LABEL_WIDTH
+        } else {
+            24.0
+        };
         if top >= height || label_width < minimum_width || label_height < 11.0 {
             continue;
         }
@@ -6670,20 +6516,11 @@ fn chart_canvas(
             &block.resource,
             selected_block || hovered_block || search_match,
         );
-        container = container.child(
-            div()
-                .absolute()
-                .left(px(left + 3.0))
-                .top(px(top + 1.0))
-                .w(px((label_width - 6.0).max(1.0)))
-                .h(px((label_height - 2.0).max(1.0)))
-                .overflow_hidden()
-                .text_size(px(FLAME_FONT_SIZE))
-                .text_color(text_color)
-                .whitespace_nowrap()
-                .text_ellipsis()
-                .child(crate::studio::selectable(label)),
-        );
+        container = container.child(flame_graph::label(
+            label,
+            (left, top, label_width, label_height),
+            text_color,
+        ));
     }
     container.into_any_element()
 }
@@ -10476,8 +10313,7 @@ mod metadata_tests {
             .split("fn call_tree_category_swatch(")
             .next()
             .unwrap();
-        assert!(measurement.contains("CALL_TREE_CATEGORY_SWATCH_SIZE"));
-        assert!(measurement.contains("CALL_TREE_CATEGORY_SWATCH_MARGIN"));
+        assert!(measurement.contains("call_tree::row_content_width("));
     }
 
     #[test]

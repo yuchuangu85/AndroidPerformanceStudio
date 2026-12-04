@@ -42,6 +42,10 @@
 - [`../rust-desktop/FUNCTIONAL_PARITY.md`](../rust-desktop/FUNCTIONAL_PARITY.md) — 仍开放的 Compose 对等、真实数据、原生交互和发布验收门禁。
 - [`../rust-desktop/TODO.md`](../rust-desktop/TODO.md) — Rust 性能 Agent 工作流的未完成需求。
 
+### 优化方案
+
+- [`optimization/launcher-task-snapshot-memory-optimization.html`](optimization/launcher-task-snapshot-memory-optimization.html) — Launcher 1080×2460 任务快照的来源证据、Android 15 AOSP 参考机制、缓存与分辨率优化建议、理论收益及验收边界；可离线打开。
+
 ## 必要例外
 
 以下文件不属于决策文档，但仍是运行或合规所需，不能作为冗余文档删除：

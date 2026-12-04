@@ -10,6 +10,9 @@
 //! card background, so changing the accent leaves the chrome and card fills
 //! untouched.
 
+pub(crate) mod call_tree;
+pub(crate) mod flame_graph;
+
 use gpui_kit::{
     base::SelectableText,
     component::{
