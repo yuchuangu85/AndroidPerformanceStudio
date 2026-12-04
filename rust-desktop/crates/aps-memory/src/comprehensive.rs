@@ -125,6 +125,8 @@ pub struct ThreadMetadata {
     pub state: String,
     /// Populated only from task/stat; never inferred from TID.
     pub start_ticks: Option<u64>,
+    /// Legacy raw VmStk reported in task/status. This belongs to the shared
+    /// process address space, not an independent thread stack; retained for archives.
     pub stack_virtual_kib: Option<u64>,
 }
 #[derive(Clone, Debug, Deserialize, Eq, PartialEq, Serialize)]

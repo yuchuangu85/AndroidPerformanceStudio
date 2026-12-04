@@ -70,10 +70,10 @@ struct DetailView {
     sections: Vec<DetailSection>,
     raw_lines: Vec<String>,
 }
-fn format_kib(value: Option<u64>, language: Language) -> String {
+fn format_mib(value: Option<u64>, language: Language) -> String {
     value.map_or_else(
         || localized(language, "unknown", "未知").to_owned(),
-        |value| value.to_string(),
+        measurements::mib_value,
     )
 }
 fn detail_section(
@@ -703,31 +703,31 @@ impl ImportWorkspace {
                         sections.push(detail_section(
                             localized(
                                 language,
-                                "Process mapping accounting (KiB)",
-                                "进程映射统计 (KiB)",
+                                "Process mapping accounting (MiB)",
+                                "进程映射统计 (MiB)",
                             ),
                             [
                                 (
                                     localized(language, "Virtual", "虚拟内存").to_owned(),
-                                    format_kib(accounting.and_then(|a| a.virtual_kib), language),
+                                    format_mib(accounting.and_then(|a| a.virtual_kib), language),
                                 ),
                                 (
                                     localized(language, "Resident (RSS)", "常驻内存 (RSS)")
                                         .to_owned(),
-                                    format_kib(accounting.and_then(|a| a.rss_kib), language),
+                                    format_mib(accounting.and_then(|a| a.rss_kib), language),
                                 ),
                                 (
                                     localized(language, "Proportional (PSS)", "比例分摊 (PSS)")
                                         .to_owned(),
-                                    format_kib(accounting.and_then(|a| a.pss_kib), language),
+                                    format_mib(accounting.and_then(|a| a.pss_kib), language),
                                 ),
                                 (
                                     localized(language, "Private", "私有内存").to_owned(),
-                                    format_kib(accounting.and_then(|a| a.private_kib), language),
+                                    format_mib(accounting.and_then(|a| a.private_kib), language),
                                 ),
                                 (
                                     localized(language, "Shared", "共享内存").to_owned(),
-                                    format_kib(accounting.and_then(|a| a.shared_kib), language),
+                                    format_mib(accounting.and_then(|a| a.shared_kib), language),
                                 ),
                             ],
                         ));
@@ -738,15 +738,8 @@ impl ImportWorkspace {
                             .iter()
                             .take(32)
                             .map(|thread| DetailRow {
-                                label: format!(
-                                    "TID {} · {} · {}",
-                                    thread.tid, thread.name, thread.state
-                                ),
-                                value: format!(
-                                    "{}: {}",
-                                    localized(language, "virtual stack (KiB)", "虚拟栈 (KiB)"),
-                                    format_kib(thread.stack_virtual_kib, language)
-                                ),
+                                label: format!("TID {}", thread.tid),
+                                value: format!("{} · {}", thread.name, thread.state),
                             })
                             .collect::<Vec<_>>();
                         sections.push(DetailSection {
@@ -952,6 +945,38 @@ impl ImportWorkspace {
         if let Some(error) = &self.memory_comprehensive.error {
             body = body.child(div().text_color(colors.error).child(error.clone()));
         }
+        if let Some(session) = &self.memory_comprehensive.session {
+            let stack = self
+                .memory_comprehensive
+                .measurements
+                .as_ref()
+                .and_then(|data| data.process_stack_virtual_kib);
+            body = body.child(
+                div()
+                    .id("comprehensive-process-summary")
+                    .flex()
+                    .flex_col()
+                    .gap(px(4.))
+                    .child(studio::section_title(
+                        localized(language, "Process summary", "进程摘要"),
+                        colors,
+                    ))
+                    .child(studio::supporting(
+                        format!("{} · PID {}", session.process.process_name, session.process.pid),
+                        colors,
+                    ))
+                    .child(studio::supporting(
+                        format!("VmStk (MiB): {}", format_mib(stack, language)),
+                        colors,
+                    ))
+                    .child(studio::supporting(
+                        localized(language,
+                            "Process address-space stack accounting from /proc/<pid>/status; not a per-thread stack size, resident memory or actual usage. Do not multiply by the thread count.",
+                            "来源为 /proc/<pid>/status 的进程地址空间栈统计；不是每线程栈大小、驻留内存或实际使用量，不能乘以线程数。"),
+                        colors,
+                    )),
+            );
+        }
         let mut rows = div()
             .id("comprehensive-source-list")
             .w(px(400.))
@@ -1067,8 +1092,8 @@ impl ImportWorkspace {
                     ] {
                         data.push((
                             label.to_owned(),
-                            format_kib(value, language),
-                            "KiB".to_owned(),
+                            format_mib(value, language),
+                            "MiB".to_owned(),
                         ));
                     }
                 }
@@ -1089,6 +1114,7 @@ impl ImportWorkspace {
                         .map(|(metric, value, unit)| vec![metric, value, unit])
                         .collect(),
                     colors,
+                    measurements::TableLayout::Metrics,
                 ));
             }
             if channel == MemoryChannel::Threads && !session.threads.is_empty() {
@@ -1097,7 +1123,6 @@ impl ImportWorkspace {
                         "TID",
                         localized(language, "Name", "名称"),
                         localized(language, "State", "状态"),
-                        localized(language, "Virtual stack (KiB)", "虚拟栈 (KiB)"),
                     ],
                     session
                         .threads
@@ -1108,11 +1133,11 @@ impl ImportWorkspace {
                                 thread.tid.to_string(),
                                 thread.name.clone(),
                                 thread.state.clone(),
-                                format_kib(thread.stack_virtual_kib, language),
                             ]
                         })
                         .collect(),
                     colors,
+                    measurements::TableLayout::Threads,
                 ));
             } else if self
                 .memory_comprehensive
@@ -1150,8 +1175,10 @@ mod tests {
         let language = Language::English;
         assert_eq!(state_label(CaptureState::Captured, language), "Captured");
         assert_eq!(evidence_count(2, language), "2 evidence files");
-        assert_eq!(format_kib(None, language), "unknown");
-        assert_eq!(format_kib(Some(0), language), "0");
+        assert_eq!(format_mib(None, language), "unknown");
+        assert_eq!(format_mib(Some(0), language), "0.00");
+        assert_eq!(format_mib(Some(512), language), "0.50");
+        assert_eq!(format_mib(Some(2048), language), "2.00");
     }
     #[::core::prelude::v1::test]
     fn selection_starts_without_a_stale_detail_or_preview() {

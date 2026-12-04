@@ -1367,6 +1367,24 @@ client (GPUI's default is a null client), so any provider request failed with
 - Verify exhaustive task/view membership, contextual capture/cancel ownership,
   source selection, locale completeness, memory regressions and native layout.
 
+### Comprehensive Memory Capture Units and Thread Columns (2026-12-04)
+
+- Use MiB for every derived memory value in the comprehensive capture page:
+  source-list PSS, source metrics, mapping accounting, process VmStk and detail
+  dialogs. Convert the original KiB values by 1024 at presentation time; retain
+  unknown states and integer counts. Use two decimals, with four for nonzero
+  values below 0.01 MiB. Raw evidence and saved manifests keep their source units.
+- In the thread details table, fix TID to 64px and share the remaining width
+  equally between Name and State, in both header and rows. Do not display the
+  task/status VmStk value in thread rows or thread detail dialogs.
+  Keep the existing metric-table widths, selection, row limit and scrolling.
+- Show VmStk once in Process summary, sourced only from the archived process
+  /proc/<pid>/status. Verify its artifact receipt and PID/TGID; an unavailable or
+  ambiguous source remains unknown, with no fallback to a thread row or sum.
+  Explicitly identify shared process address-space stack accounting, not an
+  individual thread's stack allocation, resident memory or actual usage. Keep
+  legacy per-thread manifest fields readable without changing their raw values.
+
 ### Scenario Diagnosis Trends (2026-12-04)
 
 - Show PSS, RSS and Swap PSS trends and all classified PSS trends with MiB on
