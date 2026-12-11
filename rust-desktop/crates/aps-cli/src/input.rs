@@ -109,9 +109,26 @@ mod tests {
     }
     fn local(response: &'static [u8], limit: u64) -> Result<SelectedInput, String> {
         let l = TcpListener::bind("127.0.0.1:0").unwrap();
+        l.set_nonblocking(true).unwrap();
         let url = Url::parse(&format!("http://{}/file", l.local_addr().unwrap())).unwrap();
         let t = std::thread::spawn(move || {
-            let (mut s, _) = l.accept().unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            let mut s = loop {
+                match l.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                        assert!(
+                            std::time::Instant::now() < deadline,
+                            "test HTTP client did not connect within 5s"
+                        );
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(error) => panic!("accept failed: {error}"),
+                }
+            };
+            s.set_nonblocking(false).unwrap();
+            s.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            s.set_write_timeout(Some(Duration::from_secs(5))).unwrap();
             let mut buf = [0; 2048];
             let _ = s.read(&mut buf).unwrap();
             s.write_all(response).unwrap();
@@ -123,7 +140,12 @@ mod tests {
             .build()
             .unwrap();
         let r = fetch(&client, url, limit);
-        t.join().unwrap();
+        if let Err(err) = t.join() {
+            panic!(
+                "local test server failed (client err: {:?}): {err:?}",
+                r.as_ref().err()
+            );
+        }
         r
     }
     #[test]

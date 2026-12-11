@@ -1,9 +1,9 @@
 [package]
 name = "aps-ai"
-version = "0.8.5"
-edition = "2024"
-rust-version = "1.99"
-publish = false
+version.workspace = true
+edition.workspace = true
+rust-version.workspace = true
+publish.workspace = true
 
 [dependencies]
 serde_json.workspace = true

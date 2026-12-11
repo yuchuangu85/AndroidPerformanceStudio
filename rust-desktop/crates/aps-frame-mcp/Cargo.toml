@@ -3,7 +3,7 @@ name = "aps-frame-mcp"
 version.workspace = true
 edition.workspace = true
 rust-version.workspace = true
-publish = false
+publish.workspace = true
 
 [dependencies]
 aps-analysis = { path = "../aps-analysis" }

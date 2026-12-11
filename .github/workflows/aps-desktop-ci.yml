@@ -1,0 +1,73 @@
+name: APS Desktop CI
+
+on:
+  pull_request:
+    paths:
+      - 'rust-desktop/**'
+      - 'integrations/firefox-profiler/**'
+      - 'docs-user/**'
+      - 'docs-user-zh/**'
+      - 'scripts/**'
+      - '.github/workflows/aps-desktop-ci.yml'
+  push:
+    branches: ['main']
+    paths:
+      - 'rust-desktop/**'
+      - 'integrations/firefox-profiler/**'
+      - 'docs-user/**'
+      - 'docs-user-zh/**'
+      - 'scripts/**'
+      - '.github/workflows/aps-desktop-ci.yml'
+
+permissions:
+  contents: read
+
+concurrency:
+  group: aps-desktop-ci-${{ github.workflow }}-${{ github.event.pull_request.number || github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  rust-ci:
+    name: Format, Clippy, Check & Test
+    runs-on: ubuntu-24.04
+    steps:
+      - name: Checkout
+        uses: actions/checkout@v4
+
+      - name: Install Rust toolchain
+        uses: actions-rust-lang/setup-rust-toolchain@v1
+        with:
+          toolchain: 1.99.1
+          components: rustfmt, clippy
+          rustflags: ''
+
+      - name: Install system build dependencies
+        run: |
+          sudo apt-get update
+          sudo apt-get install -y --no-install-recommends \
+            pkg-config curl libfontconfig1-dev libfreetype-dev \
+            libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
+            libx11-xcb-dev libxcb1-dev libxcb-randr0-dev libxcb-shape0-dev \
+            libxcb-xfixes0-dev libvulkan-dev
+
+      - name: Check Python packaging and architecture contracts
+        run: |
+          python3 -B -m unittest discover -s scripts/tests -v
+          python3 -B scripts/check_rust_architecture.py
+
+      - name: Check Rust formatting
+        run: cargo fmt --manifest-path rust-desktop/Cargo.toml --all -- --check
+
+      - name: Prepare pinned Trace Processor for integration tests
+        run: PERFETTO_TOOLS_DIR="$PWD/build/perfetto-tools" bash scripts/install-trace-processor.sh
+
+      - name: Run Clippy and target checks
+        run: |
+          cargo clippy --manifest-path rust-desktop/Cargo.toml --locked --workspace --all-targets -- \
+            -D warnings \
+            -A dead_code \
+            -A clippy::too_many_arguments \
+            -A clippy::type_complexity
+
+      - name: Run workspace test suite
+        run: cargo test --manifest-path rust-desktop/Cargo.toml --locked --workspace

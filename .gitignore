@@ -10,6 +10,8 @@ local.properties
 # Log/OS Files
 *.log
 .DS_Store
+__pycache__/
+*.py[cod]
 
 # Compose Desktop distributions
 out/
@@ -45,6 +47,7 @@ google-services.json
 .superpowers/
 .codeartsdoer/
 .arts/
+.verify2/
 
 # Local Perfetto trace_processor launcher
 /trace_processor

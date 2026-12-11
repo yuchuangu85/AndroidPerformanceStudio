@@ -135,13 +135,33 @@ enum AgentReply {
     MalformedHeader(String),
 }
 
+fn accept_with_timeout(listener: &TcpListener) -> std::net::TcpStream {
+    listener.set_nonblocking(true).unwrap();
+    let deadline = std::time::Instant::now() + Duration::from_secs(5);
+    let stream = loop {
+        match listener.accept() {
+            Ok((stream, _)) => break stream,
+            Err(error) if error.kind() == std::io::ErrorKind::WouldBlock => {
+                assert!(
+                    std::time::Instant::now() < deadline,
+                    "fake agent client did not connect within 5s"
+                );
+                thread::sleep(Duration::from_millis(10));
+            }
+            Err(error) => panic!("fake agent accept failed: {error}"),
+        }
+    };
+    stream.set_nonblocking(false).unwrap();
+    stream
+}
+
 fn spawn_fake_agent(
     listener: TcpListener,
     reply: AgentReply,
     requests: mpsc::Sender<String>,
 ) -> thread::JoinHandle<()> {
     thread::spawn(move || {
-        let (mut ping, _) = listener.accept().unwrap();
+        let mut ping = accept_with_timeout(&listener);
         let mut ping_reader = BufReader::new(ping.try_clone().unwrap());
         let mut line = String::new();
         ping_reader.read_line(&mut line).unwrap();
@@ -154,7 +174,7 @@ fn spawn_fake_agent(
             _ => ping.write_all(b"PONG 1.0\n").unwrap(),
         }
         drop(ping_reader);
-        let (mut capture, _) = listener.accept().unwrap();
+        let mut capture = accept_with_timeout(&listener);
         let mut capture_reader = BufReader::new(capture.try_clone().unwrap());
         let mut request = String::new();
         capture_reader.read_line(&mut request).unwrap();

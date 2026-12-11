@@ -286,12 +286,29 @@ mod tests {
     // Exercise the real curl transport and APS gateway without live credentials.
     fn serve_once(content: &str) -> (String, std::thread::JoinHandle<String>) {
         let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+        listener.set_nonblocking(true).unwrap();
         let endpoint = format!("http://{}/v1", listener.local_addr().unwrap());
         let response = json!({"object":"chat.completion","model":"test-model",
             "choices":[{"index":0,"finish_reason":"stop","message":{"role":"assistant","content":content}}]}).to_string();
         let task = std::thread::spawn(move || {
-            let (mut conn, _) = listener.accept().unwrap();
+            let deadline = std::time::Instant::now() + Duration::from_secs(5);
+            let mut conn = loop {
+                match listener.accept() {
+                    Ok((stream, _)) => break stream,
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => {
+                        assert!(
+                            std::time::Instant::now() < deadline,
+                            "headless gateway client did not connect within 5s"
+                        );
+                        std::thread::sleep(Duration::from_millis(10));
+                    }
+                    Err(error) => panic!("accept failed: {error}"),
+                }
+            };
+            conn.set_nonblocking(false).unwrap();
             conn.set_read_timeout(Some(Duration::from_secs(5))).unwrap();
+            conn.set_write_timeout(Some(Duration::from_secs(5)))
+                .unwrap();
             let mut reader = io::BufReader::new(&conn);
             let mut headers = String::new();
             let mut length = None;
