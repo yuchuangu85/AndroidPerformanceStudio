@@ -213,16 +213,16 @@ fn capture_with(
         };
         check_cancelled(cancel)?;
         verify()?;
-        if matches!(source, Source::Tasks) {
-            if let Ok(text) = &result {
-                match parse_tasks(text) {
-                    Ok(tids) => {
-                        for tid in tids {
-                            sources.extend([Source::ThreadComm(tid), Source::ThreadStatus(tid)]);
-                        }
+        if matches!(source, Source::Tasks)
+            && let Ok(text) = &result
+        {
+            match parse_tasks(text) {
+                Ok(tids) => {
+                    for tid in tids {
+                        sources.extend([Source::ThreadComm(tid), Source::ThreadStatus(tid)]);
                     }
-                    Err(error) => result = Err(error),
                 }
+                Err(error) => result = Err(error),
             }
         }
         artifacts.push(RawProcessArtifact {

@@ -1722,7 +1722,10 @@ mod tests {
     fn classifier_leak_markers_include_groups_with_hidden_leaking_descendants() {
         let heap = classifier_tree();
         assert_eq!(
-            classifier_leak_ids(&[heap.clone()], &BTreeSet::from(["app.Widget".into()])),
+            classifier_leak_ids(
+                std::slice::from_ref(&heap),
+                &BTreeSet::from(["app.Widget".into()])
+            ),
             BTreeSet::from([
                 "heap:App".into(),
                 "group:app".into(),

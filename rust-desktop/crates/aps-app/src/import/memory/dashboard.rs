@@ -204,7 +204,7 @@ fn histogram_row(
         .cursor_pointer()
         .on_click(move |_, _, cx| {
             let class_name = class_name.clone();
-            let _ = entity.update(cx, |this, cx| {
+            entity.update(cx, |this, cx| {
                 this.memory_highlight_class(class_name, cx);
             });
         })

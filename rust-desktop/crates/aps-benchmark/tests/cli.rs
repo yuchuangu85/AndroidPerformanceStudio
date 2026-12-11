@@ -195,9 +195,7 @@ fn macro_run_uses_fake_gradle_and_compares_the_generated_result() {
     let result = root.join("generated.json");
     let report = root.join("report.json");
     fixture(&baseline, &[100, 101, 99, 100, 100]);
-    let result_json = format!(
-        r#"{{"benchmarkDataVersion":1,"benchmarkLibraryVersion":"1.4","context":{{"deviceModel":"Pixel","apiLevel":35,"abi":"arm64-v8a"}},"build":{{"variant":"benchmark"}},"benchmarks":[{{"name":"dev.Bench.startup","scenario":"startup","compilationMode":"none","startupMode":"cold","metrics":{{"timeToInitialDisplayMs":{{"unit":"ms","runs":[120,121,119,120,120]}}}}}}]}}"#
-    );
+    let result_json = r#"{"benchmarkDataVersion":1,"benchmarkLibraryVersion":"1.4","context":{"deviceModel":"Pixel","apiLevel":35,"abi":"arm64-v8a"},"build":{"variant":"benchmark"},"benchmarks":[{"name":"dev.Bench.startup","scenario":"startup","compilationMode":"none","startupMode":"cold","metrics":{"timeToInitialDisplayMs":{"unit":"ms","runs":[120,121,119,120,120]}}}]}"#.to_string();
     write_wrapper(
         &root,
         &format!(

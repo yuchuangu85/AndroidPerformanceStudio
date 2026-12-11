@@ -431,6 +431,13 @@ fn date_prefix(imported_at: &str) -> Option<&str> {
     }
 }
 
+impl BenchmarkReportsState {
+    #[cfg(test)]
+    fn set_query_for_test(&mut self, query: &str) {
+        self.query = query.to_owned();
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -597,12 +604,5 @@ mod tests {
         assert_eq!(format_delta(Some(-2.0)), "-2.0% ↓");
         assert_eq!(format_delta(None), "—");
         assert_eq!(format_bytes(2048), "2.0 KB");
-    }
-}
-
-impl BenchmarkReportsState {
-    #[cfg(test)]
-    fn set_query_for_test(&mut self, query: &str) {
-        self.query = query.to_owned();
     }
 }

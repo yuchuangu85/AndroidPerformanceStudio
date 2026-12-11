@@ -531,7 +531,10 @@ mod tests {
         assert!(state.show_welcome());
         state.selected_conversation_id = Some("fresh".into());
         state.draft = "An unsent question".into();
-        assert!(state.show_welcome(), "an ID and draft are not a conversation");
+        assert!(
+            state.show_welcome(),
+            "an ID and draft are not a conversation"
+        );
 
         state.busy = true;
         assert!(!state.show_welcome());

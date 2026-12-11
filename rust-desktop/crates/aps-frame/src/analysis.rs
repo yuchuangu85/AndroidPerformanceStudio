@@ -176,7 +176,7 @@ impl FrameJankAnalyzer {
             .collect();
         let attributions = {
             let samples: Vec<&FrameSample> = frames.iter().map(|frame| &frame.sample).collect();
-            FrameAttributionAnalyzer::default().analyze_refs(&samples)
+            FrameAttributionAnalyzer.analyze_refs(&samples)
         };
         FrameAnalysisResult {
             summary: summarize(&frames),

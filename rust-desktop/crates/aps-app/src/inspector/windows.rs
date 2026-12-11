@@ -201,7 +201,7 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn footer_displays_the_selected_window_not_the_first_window() {
-        let source = include_str!("../inspector.rs");
+        let source = crate::inspector::INSPECTOR_SOURCE;
         let footer = source
             .split_once("fn status_bar(")
             .unwrap()

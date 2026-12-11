@@ -199,8 +199,8 @@ fn load_bitmap(
     })
 }
 enum Loaded {
-    Heap(HeapDataset),
-    Bitmap(BitmapDataset),
+    Heap(Box<HeapDataset>),
+    Bitmap(Box<BitmapDataset>),
 }
 
 impl ImportWorkspace {
@@ -359,13 +359,13 @@ impl ImportWorkspace {
                     progress.set(transport::BitmapCapturePhase::Extracting);
                     // Only host-side loading/extraction is import work; device
                     // recording time is not part of this status metric.
-                    Ok(Loaded::Bitmap(load_bitmap(
+                    Ok(Loaded::Bitmap(Box::new(load_bitmap(
                         &owner.path,
                         owner.memory,
                         Some(owner.clone()),
                         Instant::now(),
                         &cancel,
-                    )?))
+                    )?)))
                 }
                 _ => {
                     let owner = Arc::new(transport::capture_trace(
@@ -374,14 +374,14 @@ impl ImportWorkspace {
                         kind.profile(),
                         &cancel,
                     )?);
-                    Ok(Loaded::Heap(load_trace(
+                    Ok(Loaded::Heap(Box::new(load_trace(
                         owner.path.clone(),
                         kind,
                         Some(task_target.pid),
                         Some(owner),
                         Instant::now(),
                         &cancel,
-                    )?))
+                    )?)))
                 }
             }
         });
@@ -486,17 +486,17 @@ impl ImportWorkspace {
                 self.memory_advanced.stack.invalidate(kind);
                 self.memory_advanced.analysis_ui.invalidate();
                 if kind == AdvancedMemoryKind::Art {
-                    self.memory_advanced.art = Some(Arc::new(data));
+                    self.memory_advanced.art = Some(Arc::new(*data));
                 } else {
-                    self.memory_advanced.native = Some(Arc::new(data));
+                    self.memory_advanced.native = Some(Arc::new(*data));
                 }
                 self.memory_set_view_mode(kind.view(), cx);
                 self.notice = Some(TextKey::MemoryLivePublished.into());
             }
-            Ok(Loaded::Bitmap(data)) => {
+            Ok(Loaded::Bitmap(boxed)) => {
                 // `in_progress` drops only after this result is published, so the
                 // capture slot keeps this run and ends on the completed dump.
-                let mut data = data;
+                let mut data = *boxed;
                 self.memory_capture.in_progress = false;
                 if let Some(previous) = self.memory_advanced.bitmap.as_ref() {
                     data.previous_digest = Some(previous.dump.source_digest.clone());
@@ -563,10 +563,10 @@ impl ImportWorkspace {
                 if this.generation != generation || this.memory_state.view_mode != view_mode {
                     return;
                 }
-                if let Ok(Ok(Some(paths))) = chosen {
-                    if let Some(path) = paths.into_iter().next() {
-                        this.open_advanced_memory(path, kind, cx);
-                    }
+                if let Ok(Ok(Some(paths))) = chosen
+                    && let Some(path) = paths.into_iter().next()
+                {
+                    this.open_advanced_memory(path, kind, cx);
                 }
             })
             .ok();
@@ -595,9 +595,11 @@ impl ImportWorkspace {
         self.memory_state.notice = None;
         let work = cx.background_executor().spawn(async move {
             if kind == AdvancedMemoryKind::Bitmap {
-                load_bitmap(&path, None, None, started, &cancel).map(Loaded::Bitmap)
+                load_bitmap(&path, None, None, started, &cancel)
+                    .map(|dataset| Loaded::Bitmap(Box::new(dataset)))
             } else {
-                load_trace(path, kind, None, None, started, &cancel).map(Loaded::Heap)
+                load_trace(path, kind, None, None, started, &cancel)
+                    .map(|dataset| Loaded::Heap(Box::new(dataset)))
             }
         });
         cx.spawn(async move |this, cx| {

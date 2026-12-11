@@ -24,7 +24,7 @@ pub(crate) fn locate(cancel: &CancellationToken) -> Result<TraceProcessor, Strin
             .ancestors()
             .nth(3)
             .ok_or_else(|| "cannot locate the repository root".to_owned())?;
-        return TraceProcessor::from_repository(root, cancel).map_err(|error| error.to_string());
+        TraceProcessor::from_repository(root, cancel).map_err(|error| error.to_string())
     }
     #[cfg(not(debug_assertions))]
     Err("the packaged Trace Processor is missing".to_owned())

@@ -638,8 +638,9 @@ fn approval_card(
                 .line_height(px(tokens::SECONDARY_LINE_HEIGHT))
                 .text_color(colors.muted)
                 .child(crate::studio::selectable(format!(
-                    "{}\n{}",
-                    format!("{} / {}", approval.provider_id, approval.model),
+                    "{} / {}\n{}",
+                    approval.provider_id,
+                    approval.model,
                     language.format(
                         TextKey::AiChatEvidenceSummary,
                         &[

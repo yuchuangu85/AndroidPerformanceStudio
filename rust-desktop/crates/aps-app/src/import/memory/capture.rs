@@ -676,7 +676,7 @@ mod tests {
             .unwrap();
         assert!(heap_button.contains("self.memory_capture_block_reason().is_none()"));
         assert!(heap_button.contains("this.capture_memory_heap(cx)"));
-        let shell = include_str!("../../shell.rs");
+        let shell = crate::shell::SHELL_SOURCE;
         assert!(shell.contains("memory.set_memory_capture_target(serial.clone(), pid, cx)"));
         assert!(
             shell.contains(
@@ -865,10 +865,7 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn phase3_source_completion_checks_epoch_and_current_binding_before_publication() {
-        let method = runtime_method(
-            include_str!("../../shell.rs"),
-            "prepare_memory_source_request",
-        );
+        let method = runtime_method(crate::shell::SHELL_SOURCE, "prepare_memory_source_request");
         let (_, callback) = method
             .split_once("this.update_in(cx,|studio,window,cx|{")
             .unwrap();

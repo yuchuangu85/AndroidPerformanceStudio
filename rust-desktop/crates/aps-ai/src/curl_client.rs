@@ -222,10 +222,10 @@ fn run_request(
     if let Some(path) = body_path {
         let _ = std::fs::remove_file(path);
     }
-    if let Err(error) = result {
-        if let Some(sender) = head_sender {
-            let _ = sender.send(Err(error));
-        }
+    if let Err(error) = result
+        && let Some(sender) = head_sender
+    {
+        let _ = sender.send(Err(error));
     }
 }
 

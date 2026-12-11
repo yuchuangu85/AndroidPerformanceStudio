@@ -1172,15 +1172,16 @@ fn float_text(decimal: String, scientific: String, value: f64) -> String {
         }
         .into();
     }
-    if value != 0.0 && (value.abs() >= 1e7 || value.abs() < 1e-3) {
-        if let Some((mantissa, exponent)) = scientific.split_once('e') {
-            return format!(
-                "{}{}E{}",
-                mantissa,
-                if mantissa.contains('.') { "" } else { ".0" },
-                exponent
-            );
-        }
+    if value != 0.0
+        && (value.abs() >= 1e7 || value.abs() < 1e-3)
+        && let Some((mantissa, exponent)) = scientific.split_once('e')
+    {
+        return format!(
+            "{}{}E{}",
+            mantissa,
+            if mantissa.contains('.') { "" } else { ".0" },
+            exponent
+        );
     }
     if decimal.contains('.') {
         decimal

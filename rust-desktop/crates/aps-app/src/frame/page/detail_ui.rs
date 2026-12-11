@@ -248,24 +248,24 @@ pub(super) fn detail_body(
                     language.text(TextKey::FrameCopyEvidencePrivacyHint),
                 )),
         );
-    if let Some((id, succeeded)) = this.ui.copy_feedback {
-        if id == frame_id {
-            details = details.child(
-                div()
-                    .w_full()
-                    .text_size(px(FONT_SUPPORTING))
-                    .text_color(if succeeded {
-                        colors.success
-                    } else {
-                        colors.error
-                    })
-                    .child(crate::studio::selectable(language.text(if succeeded {
-                        TextKey::FrameEvidenceCopied
-                    } else {
-                        TextKey::FrameClipboardUnavailable
-                    }))),
-            );
-        }
+    if let Some((id, succeeded)) = this.ui.copy_feedback
+        && id == frame_id
+    {
+        details = details.child(
+            div()
+                .w_full()
+                .text_size(px(FONT_SUPPORTING))
+                .text_color(if succeeded {
+                    colors.success
+                } else {
+                    colors.error
+                })
+                .child(crate::studio::selectable(language.text(if succeeded {
+                    TextKey::FrameEvidenceCopied
+                } else {
+                    TextKey::FrameClipboardUnavailable
+                }))),
+        );
     }
     details.into_any_element()
 }

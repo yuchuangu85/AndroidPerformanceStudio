@@ -1003,7 +1003,7 @@ fn preview_hidden_and_selected_keys_compare_values_and_rebuild_on_change() {
 
 #[test]
 fn production_hierarchy_rows_borrow_shared_snapshot_without_cloning_nodes() {
-    let source = include_str!("../../inspector.rs");
+    let source = crate::inspector::INSPECTOR_SOURCE;
     let production = source.split("#[cfg(test)]").next().unwrap();
     let pane = production
         .split_once("fn hierarchy_pane(")
@@ -1041,7 +1041,7 @@ fn production_hierarchy_rows_borrow_shared_snapshot_without_cloning_nodes() {
 
 #[test]
 fn production_render_uses_preview_cache_and_passes_arc_nodes_to_geometry() {
-    let source = include_str!("../../inspector.rs");
+    let source = crate::inspector::INSPECTOR_SOURCE;
     let production = source.split("#[cfg(test)]").next().unwrap();
     let root = production
         .split_once("impl Render for InspectorWorkspace {")

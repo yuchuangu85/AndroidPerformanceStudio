@@ -7,7 +7,7 @@ pub fn median(values: &[f64]) -> Option<f64> {
     let mut sorted = values.to_vec();
     sorted.sort_by(f64::total_cmp);
     let middle = sorted.len() / 2;
-    Some(if sorted.len() % 2 == 0 {
+    Some(if sorted.len().is_multiple_of(2) {
         sorted[middle - 1] / 2.0 + sorted[middle] / 2.0
     } else {
         sorted[middle]
@@ -96,7 +96,7 @@ fn leave_one_medians(values: &[f64]) -> Vec<f64> {
     (0..sorted.len())
         .map(|removed| {
             let at = |index: usize| sorted[index + usize::from(index >= removed)];
-            if n % 2 == 0 {
+            if n.is_multiple_of(2) {
                 at(n / 2 - 1) / 2.0 + at(n / 2) / 2.0
             } else {
                 at(n / 2)

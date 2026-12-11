@@ -663,7 +663,10 @@ fn report_receipt_only_for_a_requested_and_written_desktop_artifact() {
                 panic!("missing receipt")
             };
             assert_eq!(receipt.format, ReportFormat::Markdown);
-            assert_eq!(archived.artifact_hashes, [receipt.sha256.clone()]);
+            assert_eq!(
+                archived.artifact_hashes,
+                std::slice::from_ref(&receipt.sha256)
+            );
             let body = std::fs::read(runtime.artifact_path(&receipt.sha256).unwrap()).unwrap();
             assert_eq!(
                 SourceDigest::hash_reader(&body[..], body.len() as u64)

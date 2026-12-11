@@ -56,12 +56,11 @@ pub(crate) fn open(path: &Path) -> Result<Heap, String> {
         .collect();
     // Resolve sizes only after all class dumps, including those following instances.
     for object in &mut state.objects {
-        if object.kind == ObjectKind::Instance {
-            if let Some(&i) = class_by_id.get(&object.class_id) {
-                if classes[i].instance_size > 0 {
-                    object.shallow_size = classes[i].instance_size;
-                }
-            }
+        if object.kind == ObjectKind::Instance
+            && let Some(&i) = class_by_id.get(&object.class_id)
+            && classes[i].instance_size > 0
+        {
+            object.shallow_size = classes[i].instance_size;
         }
     }
     let mut heap = Heap {

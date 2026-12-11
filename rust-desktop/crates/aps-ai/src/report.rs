@@ -239,7 +239,7 @@ fn escape_html(value: &str) -> String {
 }
 
 fn escape_markdown(value: &str) -> String {
-    value.replace('\n', " ").replace('\r', " ")
+    value.replace(['\n', '\r'], " ")
 }
 
 #[cfg(test)]

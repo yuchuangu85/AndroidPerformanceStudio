@@ -545,25 +545,25 @@ impl ImportWorkspace {
                     .child(div().w(px(7.)).bg(colors.border))
                     .child(details),
             );
-        if let Some(Session::Frame(session)) = self.session.as_ref() {
-            if !session.warnings().is_empty() {
-                card = card.child(div().h(px(7.)).bg(colors.border)).child(
-                    studio::card(colors)
-                        .id("frame-context-panel")
-                        .child(studio::section_title(
-                            language.text(TextKey::FramePageSource),
-                            colors,
-                        ))
-                        .children(
-                            session
-                                .warnings()
-                                .iter()
-                                .take(16)
-                                .cloned()
-                                .map(|warning| studio::supporting(warning, colors)),
-                        ),
-                );
-            }
+        if let Some(Session::Frame(session)) = self.session.as_ref()
+            && !session.warnings().is_empty()
+        {
+            card = card.child(div().h(px(7.)).bg(colors.border)).child(
+                studio::card(colors)
+                    .id("frame-context-panel")
+                    .child(studio::section_title(
+                        language.text(TextKey::FramePageSource),
+                        colors,
+                    ))
+                    .children(
+                        session
+                            .warnings()
+                            .iter()
+                            .take(16)
+                            .cloned()
+                            .map(|warning| studio::supporting(warning, colors)),
+                    ),
+            );
         }
         card.into_any_element()
     }
@@ -1053,7 +1053,7 @@ impl ImportWorkspace {
                                         ns(frame.duration_ns),
                                         verdict(frame.deadline, language),
                                         frame.window.as_deref().unwrap_or("—"),
-                                        largest_stage(&frame, language),
+                                        largest_stage(frame, language),
                                     ))
                                     .on_click(cx.listener(move |this, _, _, cx| {
                                         this.select_frame_at(id, filtered_index, cx)

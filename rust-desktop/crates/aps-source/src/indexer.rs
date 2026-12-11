@@ -399,10 +399,8 @@ fn java_methods(bytes: &[u8]) -> Vec<JavaMethod> {
         for index in (0..length).rev() {
             let value = if is_space(bytes[index]) {
                 paren[index + 1]
-            } else if bytes[index] == b'(' && close_after {
-                true
             } else {
-                false
+                bytes[index] == b'(' && close_after
             };
             paren[index] = value;
             if bytes[index] == b')' {
@@ -418,11 +416,7 @@ fn java_methods(bytes: &[u8]) -> Vec<JavaMethod> {
     for index in (0..length).rev() {
         let next = (index + 1) % RING;
         let name_next = name_start(bytes, index + 1, &paren);
-        let s_next = if index + 1 <= length {
-            s_state[next]
-        } else {
-            false
-        };
+        let s_next = if index < length { s_state[next] } else { false };
         let b_next = b_state[next];
         let s_here = is_space(bytes[index]) && (name_next || s_next);
         let b_here = s_here || (is_java_method_class(bytes[index]) && b_next);

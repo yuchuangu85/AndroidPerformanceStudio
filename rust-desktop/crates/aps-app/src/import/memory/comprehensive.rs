@@ -594,31 +594,31 @@ impl ImportWorkspace {
             prompt: None,
         });
         cx.spawn(async move |this, cx| {
-            if let Ok(Ok(Some(paths))) = picker.await {
-                if paths.len() == 1 {
-                    let root = paths[0].clone();
-                    let result = cx
-                        .background_executor()
-                        .spawn(async move { ComprehensiveSession::load(&root).map(|s| (s, root)) })
-                        .await;
-                    this.update(cx, |this, cx| {
-                        if this.memory_comprehensive.busy
-                            || this.memory_comprehensive.generation != generation
-                        {
-                            return;
+            if let Ok(Ok(Some(paths))) = picker.await
+                && paths.len() == 1
+            {
+                let root = paths[0].clone();
+                let result = cx
+                    .background_executor()
+                    .spawn(async move { ComprehensiveSession::load(&root).map(|s| (s, root)) })
+                    .await;
+                this.update(cx, |this, cx| {
+                    if this.memory_comprehensive.busy
+                        || this.memory_comprehensive.generation != generation
+                    {
+                        return;
+                    }
+                    match result {
+                        Ok((session, root)) => {
+                            this.memory_comprehensive.session = Some(Arc::new(session));
+                            this.memory_comprehensive.root = Some(root);
+                            this.memory_comprehensive.detail = None;
                         }
-                        match result {
-                            Ok((session, root)) => {
-                                this.memory_comprehensive.session = Some(Arc::new(session));
-                                this.memory_comprehensive.root = Some(root);
-                                this.memory_comprehensive.detail = None;
-                            }
-                            Err(error) => this.memory_comprehensive.error = Some(error),
-                        }
-                        cx.notify();
-                    })
-                    .ok();
-                }
+                        Err(error) => this.memory_comprehensive.error = Some(error),
+                    }
+                    cx.notify();
+                })
+                .ok();
             }
         })
         .detach();
@@ -1122,30 +1122,30 @@ impl ImportWorkspace {
                 .as_ref()
                 .map(|data| data.rows(channel))
                 .unwrap_or_default();
-            if channel == MemoryChannel::MapsSmaps {
-                if let Some(accounting) = &session.accounting {
-                    for (label, value) in [
-                        (
-                            localized(language, "Virtual", "虚拟内存"),
-                            accounting.virtual_kib,
-                        ),
-                        ("RSS", accounting.rss_kib),
-                        ("PSS", accounting.pss_kib),
-                        (
-                            localized(language, "Private", "私有内存"),
-                            accounting.private_kib,
-                        ),
-                        (
-                            localized(language, "Shared", "共享内存"),
-                            accounting.shared_kib,
-                        ),
-                    ] {
-                        data.push((
-                            label.to_owned(),
-                            format_mib(value, language),
-                            "MiB".to_owned(),
-                        ));
-                    }
+            if channel == MemoryChannel::MapsSmaps
+                && let Some(accounting) = &session.accounting
+            {
+                for (label, value) in [
+                    (
+                        localized(language, "Virtual", "虚拟内存"),
+                        accounting.virtual_kib,
+                    ),
+                    ("RSS", accounting.rss_kib),
+                    ("PSS", accounting.pss_kib),
+                    (
+                        localized(language, "Private", "私有内存"),
+                        accounting.private_kib,
+                    ),
+                    (
+                        localized(language, "Shared", "共享内存"),
+                        accounting.shared_kib,
+                    ),
+                ] {
+                    data.push((
+                        label.to_owned(),
+                        format_mib(value, language),
+                        "MiB".to_owned(),
+                    ));
                 }
             }
             details = details.child(

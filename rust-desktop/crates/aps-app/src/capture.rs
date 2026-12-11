@@ -1917,7 +1917,7 @@ mod tests {
             .unwrap();
         assert!(notices.contains("if let Some(error) = &self.error"));
         assert!(notices.contains("NoticeSnapshot::error"));
-        let shell = include_str!("shell.rs")
+        let shell = crate::shell::SHELL_SOURCE
             .split("#[cfg(test)]")
             .next()
             .unwrap();

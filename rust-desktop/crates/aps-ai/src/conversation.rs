@@ -224,23 +224,12 @@ impl StoredResult {
 }
 
 /// Chat-row metadata: user title, pin/archive flags and last-touch time.
-#[derive(Debug, Clone, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq, Default)]
 pub struct ChatMetadata {
     pub title: Option<String>,
     pub pinned: bool,
     pub updated_at_millis: i64,
     pub archived: bool,
-}
-
-impl Default for ChatMetadata {
-    fn default() -> Self {
-        Self {
-            title: None,
-            pinned: false,
-            updated_at_millis: 0,
-            archived: false,
-        }
-    }
 }
 
 /// Joined read projection for restoring a conversation (record turn + question
@@ -624,10 +613,9 @@ impl ConversationStore {
                 .parent_conversation_id
                 .as_deref()
                 .and_then(|parent| records_by_id.get(parent))
+                && parent.analysis_session_id != record.analysis_session_id
             {
-                if parent.analysis_session_id != record.analysis_session_id {
-                    continue;
-                }
+                continue;
             }
             let metadata = read_chat_metadata(&self.connection, &record.id)?.unwrap_or_default();
             if !include_archived && metadata.archived {
@@ -1246,10 +1234,10 @@ fn validate_turns(turns: &[ConversationTurn]) -> Result<(), String> {
         validate_reference_ids(&turn.evidence_ids, MAX_EVIDENCE_IDS)?;
         validate_reference_ids(&turn.candidate_ids, MAX_EVIDENCE_IDS)?;
         validate_reference_ids(&turn.finding_ids, MAX_FINDINGS)?;
-        if let Some(error_code) = &turn.error_code {
-            if !is_error_code(error_code) {
-                return error("E_RUN_STATE");
-            }
+        if let Some(error_code) = &turn.error_code
+            && !is_error_code(error_code)
+        {
+            return error("E_RUN_STATE");
         }
     }
     Ok(())
@@ -1327,15 +1315,14 @@ fn validate_chat_turn(turn: &StoredChatTurn) -> Result<(), String> {
     if let Some(parent) = &turn.parent_run_id {
         validate_id(parent)?;
     }
-    if let Some(question) = &turn.question {
-        if question.trim().is_empty()
+    if let Some(question) = &turn.question
+        && (question.trim().is_empty()
             || question.chars().count() > MAX_QUESTION_BYTES
-            || question
-                .chars()
-                .any(|character| character.is_control() && !matches!(character, '\n' | '\r' | '\t'))
-        {
-            return error("E_CHAT_TURN");
-        }
+            || question.chars().any(|character| {
+                character.is_control() && !matches!(character, '\n' | '\r' | '\t')
+            }))
+    {
+        return error("E_CHAT_TURN");
     }
     Ok(())
 }
@@ -1521,13 +1508,12 @@ fn read_chat_metadata(
     {
         return error("E_STORAGE_CORRUPT");
     }
-    if let Some(title) = &title {
-        if title.trim().is_empty()
+    if let Some(title) = &title
+        && (title.trim().is_empty()
             || title.chars().count() > MAX_TITLE_BYTES
-            || title.chars().any(char::is_control)
-        {
-            return error("E_STORAGE_CORRUPT");
-        }
+            || title.chars().any(char::is_control))
+    {
+        return error("E_STORAGE_CORRUPT");
     }
     Ok(Some(ChatMetadata {
         title,
@@ -2137,7 +2123,7 @@ mod tests {
     use aps_platform::TempWorkspace;
 
     fn hash(byte: u8) -> String {
-        std::iter::repeat(char::from(byte)).take(64).collect()
+        std::iter::repeat_n(char::from(byte), 64).collect()
     }
 
     fn workspace() -> TempWorkspace {
@@ -2326,7 +2312,7 @@ mod tests {
         assert_eq!(summaries[0].id, "conversation-b");
         assert!(summaries[0].pinned);
         assert_eq!(summaries[1].title, "Frame timing");
-        assert_eq!(summaries[1].updated_at_millis > 0, true);
+        assert!(summaries[1].updated_at_millis > 0);
         let archived = store.summaries(true).unwrap();
         assert_eq!(archived.len(), 3);
         assert!(

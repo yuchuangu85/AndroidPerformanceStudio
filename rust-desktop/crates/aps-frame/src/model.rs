@@ -31,12 +31,13 @@ impl FrameSource {
 }
 
 /// Declared provenance of a frame's expected duration.
-#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Default)]
 pub enum ExpectedDurationSource {
     PlatformDeadline,
     FrameInterval,
     RefreshRate,
     InferredVsync,
+    #[default]
     Unknown,
 }
 
@@ -50,12 +51,6 @@ impl ExpectedDurationSource {
             Self::InferredVsync => "INFERRED_VSYNC",
             Self::Unknown => "UNKNOWN",
         }
-    }
-}
-
-impl Default for ExpectedDurationSource {
-    fn default() -> Self {
-        Self::Unknown
     }
 }
 

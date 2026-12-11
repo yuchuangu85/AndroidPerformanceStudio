@@ -949,7 +949,7 @@ fn leak_row(
     if let Some(binding) = binding {
         element = element.on_click(move |_, _, cx| {
             let binding = binding.clone();
-            let _ = entity.update(cx, |this, cx| {
+            entity.update(cx, |this, cx| {
                 this.memory_open_evidence_drilldown(
                     binding,
                     &class_name,
@@ -1110,7 +1110,7 @@ mod tests {
             Some(99)
         );
         assert_eq!(
-            representative_object(&[root.clone()], "com.example.Leak"),
+            representative_object(std::slice::from_ref(&root), "com.example.Leak"),
             None
         );
         assert_eq!(

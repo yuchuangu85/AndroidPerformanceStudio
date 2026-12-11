@@ -57,10 +57,9 @@ pub fn render(
         delete_dialog(workspace, &colors, language, &id, &entity, window, cx)
     } else if let Some(id) = dialogs.archive.clone() {
         archive_dialog(workspace, &colors, language, &id, &entity, window, cx)
-    } else if let Some(id) = dialogs.evidence.clone() {
-        evidence_dialog(workspace, &colors, language, &id, &entity, cx)
     } else {
-        return None;
+        let id = dialogs.evidence.clone()?;
+        evidence_dialog(workspace, &colors, language, &id, &entity, cx)
     };
 
     Some(
@@ -88,28 +87,29 @@ fn markdown_dialog(
     let mut panel = card(colors).w(relative(0.85)).max_w(px(800.));
     match document {
         Ok(document) => {
-            panel = panel
-                .child(title(&document.title, colors))
-                .child(
-                    div()
-                        .id("ai-markdown-preview")
-                        .min_h_0()
-                        .max_h(px(viewport_height * 0.65))
-                        .overflow_y_scroll()
-                        .child(super::markdown::render_safe_text(
-                            &document.text,
-                            colors,
-                            language,
-                            "ai-local-markdown",
-                            entity,
-                            &workspace.state.code_wrap,
-                        )),
-                );
+            panel = panel.child(title(&document.title, colors)).child(
+                div()
+                    .id("ai-markdown-preview")
+                    .min_h_0()
+                    .max_h(px(viewport_height * 0.65))
+                    .overflow_y_scroll()
+                    .child(super::markdown::render_safe_text(
+                        &document.text,
+                        colors,
+                        language,
+                        "ai-local-markdown",
+                        entity,
+                        &workspace.state.code_wrap,
+                    )),
+            );
         }
         Err(()) => {
             panel = panel
                 .child(title(language.text(TextKey::AiChatOpenMarkdown), colors))
-                .child(body(language.text(TextKey::AiChatMarkdownReadError), colors));
+                .child(body(
+                    language.text(TextKey::AiChatMarkdownReadError),
+                    colors,
+                ));
         }
     }
     panel

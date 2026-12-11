@@ -10,7 +10,7 @@ pub(crate) fn initialize(connection: &mut Connection) -> Result<(), String> {
     let version: i64 = transaction
         .query_row("PRAGMA user_version", [], |row| row.get(0))
         .map_err(|_| "cannot read metadata schema version")?;
-    if version > SCHEMA_VERSION || version < 0 {
+    if !(0..=SCHEMA_VERSION).contains(&version) {
         return Err(
             "metadata schema is newer than this application; database left unchanged".into(),
         );

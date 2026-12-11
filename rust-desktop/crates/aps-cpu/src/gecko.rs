@@ -185,14 +185,14 @@ fn thread_records(
         .and_then(Value::as_str)
         .map(str::to_owned)
         .unwrap_or_else(|| format!("<unknown-thread:{thread_id}>"));
-    let strings = read_strings(object.get("stringTable"), &label)?;
+    let strings = read_strings(object.get("stringTable"), label)?;
     let frame_table = GeckoTable::read(object.get("frameTable"), &format!("{label}.frameTable"))?;
     let stack_table = GeckoTable::read(object.get("stackTable"), &format!("{label}.stackTable"))?;
     let sample_table = GeckoTable::read(object.get("samples"), &format!("{label}.samples"))?;
 
-    let frames = frame_rows(&frame_table, &strings, &label, files)?;
-    let stacks = stack_rows(&stack_table, frames.len(), &label)?;
-    let samples = sample_rows(&sample_table, &stacks, &frames, thread_id, &label)?;
+    let frames = frame_rows(&frame_table, &strings, label, files)?;
+    let stacks = stack_rows(&stack_table, frames.len(), label)?;
+    let samples = sample_rows(&sample_table, &stacks, &frames, thread_id, label)?;
 
     let mut records = Vec::with_capacity(1 + samples.len());
     records.push(Record::Thread(ThreadRecord {
@@ -728,7 +728,7 @@ mod tests {
                 }),
             ],
         };
-        let mut session =
+        let session =
             CpuSession::from_stream(stream, std::path::PathBuf::from("unused"), 1 << 20).unwrap();
         let archive = session.export_firefox_profile().unwrap();
         let mut json = Vec::new();

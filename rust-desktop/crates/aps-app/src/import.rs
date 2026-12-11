@@ -600,10 +600,10 @@ impl ImportWorkspace {
                         } else {
                             None
                         };
-                        if this.kind == Destination::Memory {
-                            if let Some(previous) = this.take_active_memory_snapshot() {
-                                this.memory_snapshots.push(previous);
-                            }
+                        if this.kind == Destination::Memory
+                            && let Some(previous) = this.take_active_memory_snapshot()
+                        {
+                            this.memory_snapshots.push(previous);
                         }
                         this.path = Some(path);
                         this.import_started = None;
@@ -747,17 +747,16 @@ impl ImportWorkspace {
                         this.selected_network = None;
                     }
                     Err(error) => {
-                        if this.kind == Destination::Frame {
-                            if let Some(query) = this
+                        if this.kind == Destination::Frame
+                            && let Some(query) = this
                                 .page
                                 .as_ref()
                                 .and_then(|page| page.ui.frame_query.as_ref())
-                            {
-                                this.frame_deadline_filter = query.deadline;
-                                this.frame_window_filter = query.window.clone();
-                                this.frame_timeline_start = query.offset;
-                                this.frame_timeline_count = query.limit;
-                            }
+                        {
+                            this.frame_deadline_filter = query.deadline;
+                            this.frame_window_filter = query.window.clone();
+                            this.frame_timeline_start = query.offset;
+                            this.frame_timeline_count = query.limit;
                         }
                         this.error = Some(error);
                     }
@@ -1165,8 +1164,8 @@ fn locate_trace_processor(cancel: &CancellationToken) -> Result<TraceProcessor, 
             .ancestors()
             .nth(3)
             .ok_or(TextKey::ImportUiCannotLocateRepository)?;
-        return TraceProcessor::from_repository(root, cancel)
-            .map_err(|error| UiText::from(error.to_string()));
+        TraceProcessor::from_repository(root, cancel)
+            .map_err(|error| UiText::from(error.to_string()))
     }
     #[cfg(not(debug_assertions))]
     Err(TextKey::ImportUiPackagedTraceProcessorMissing.into())

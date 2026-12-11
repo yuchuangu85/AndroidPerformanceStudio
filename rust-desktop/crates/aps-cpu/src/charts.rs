@@ -509,7 +509,7 @@ pub(crate) fn stack_chart(
     let mut builder = Builder::new(viewport.chart);
     for depth in 0..total_depth {
         let mut open: Option<OpenTiming> = None;
-        for (index, (_, sample)) in samples.iter().enumerate() {
+        for ((index, (_, sample)), sample_hashes) in samples.iter().enumerate().zip(&hashes) {
             let end = samples
                 .get(index + 1)
                 .map_or_else(|| sample.time.saturating_add(interval), |next| next.1.time);
@@ -523,7 +523,7 @@ pub(crate) fn stack_chart(
                 }
                 continue;
             };
-            let key = hashes[index][depth];
+            let key = sample_hashes[depth];
             let frame = &sample.callchain[source];
             let (label, resource) = labels(&selected.files, frame);
             match &mut open {

@@ -226,7 +226,7 @@ fn attributed_sample(
 
 #[test]
 fn unknown_budget_provenance_does_not_count_as_an_attributed_deadline_miss() {
-    let result = FrameAttributionAnalyzer::default().analyze(&[edited(
+    let result = FrameAttributionAnalyzer.analyze(&[edited(
         attributed_sample(1, 30, "Home", "window-1", "home"),
         |sample| sample.expected_duration_source = ExpectedDurationSource::Unknown,
     )]);
@@ -236,7 +236,7 @@ fn unknown_budget_provenance_does_not_count_as_an_attributed_deadline_miss() {
 
 #[test]
 fn ineligible_frame_does_not_count_as_an_attributed_deadline_miss() {
-    let result = FrameAttributionAnalyzer::default().analyze(&[edited(
+    let result = FrameAttributionAnalyzer.analyze(&[edited(
         attributed_sample(1, 30, "Home", "window-1", "home"),
         |sample| sample.eligible_for_jank = false,
     )]);
@@ -252,7 +252,7 @@ fn groups_jank_by_activity_window_and_ui_state() {
         attributed_sample(3, 15, "Details", "window-2", "details"),
     ];
 
-    let result = FrameAttributionAnalyzer::default().analyze(&samples);
+    let result = FrameAttributionAnalyzer.analyze(&samples);
 
     assert_eq!(result.len(), 2);
     assert_eq!(result[0].activity_name, "Home");
@@ -276,7 +276,7 @@ fn attribution_counts_platform_and_jankstats_signals() {
         },
     );
 
-    let result = FrameAttributionAnalyzer::default().analyze(&[sample]);
+    let result = FrameAttributionAnalyzer.analyze(&[sample]);
 
     assert_eq!(result[0].platform_jank_frames, 1);
     assert_eq!(result[0].jank_stats_frames, 1);

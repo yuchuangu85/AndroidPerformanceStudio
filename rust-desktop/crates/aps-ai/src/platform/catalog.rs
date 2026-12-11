@@ -270,14 +270,14 @@ fn percent_decode(raw: &str) -> String {
     let mut result = Vec::with_capacity(bytes.len());
     let mut index = 0;
     while index < bytes.len() {
-        if bytes[index] == b'%' && index + 2 < bytes.len() {
-            if let (Some(high), Some(low)) =
+        if bytes[index] == b'%'
+            && index + 2 < bytes.len()
+            && let (Some(high), Some(low)) =
                 (hex_value(bytes[index + 1]), hex_value(bytes[index + 2]))
-            {
-                result.push(high * 16 + low);
-                index += 3;
-                continue;
-            }
+        {
+            result.push(high * 16 + low);
+            index += 3;
+            continue;
         }
         result.push(bytes[index]);
         index += 1;
@@ -370,16 +370,14 @@ async fn request_json(
     if !status.is_success() {
         return Err(status_error(&response, status, &url));
     }
-    if let Some(length) = response.headers().get(http::header::CONTENT_LENGTH) {
-        if let Some(length) = length
+    if let Some(length) = response.headers().get(http::header::CONTENT_LENGTH)
+        && let Some(length) = length
             .to_str()
             .ok()
             .and_then(|value| value.parse::<u64>().ok())
-        {
-            if length > MAX_WIRE_BYTES {
-                return Err(ModelCatalogError::InvalidResponse);
-            }
-        }
+        && length > MAX_WIRE_BYTES
+    {
+        return Err(ModelCatalogError::InvalidResponse);
     }
     read_bounded(response.into_body()).await
 }

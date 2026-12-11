@@ -45,21 +45,20 @@ pub(crate) fn discover_simpleperf() -> Option<PathBuf> {
         }
     }
     for key in ["ANDROID_HOME", "ANDROID_SDK_ROOT"] {
-        if let Some(root) = std::env::var_os(key) {
-            if let Ok(entries) = std::fs::read_dir(PathBuf::from(root).join("ndk")) {
-                let mut versions: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
-                versions.sort();
-                roots.extend(versions);
-            }
-        }
-    }
-    if let Some(home) = std::env::var_os("HOME") {
-        if let Ok(entries) = std::fs::read_dir(PathBuf::from(home).join("Library/Android/sdk/ndk"))
+        if let Some(root) = std::env::var_os(key)
+            && let Ok(entries) = std::fs::read_dir(PathBuf::from(root).join("ndk"))
         {
             let mut versions: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
             versions.sort();
             roots.extend(versions);
         }
+    }
+    if let Some(home) = std::env::var_os("HOME")
+        && let Ok(entries) = std::fs::read_dir(PathBuf::from(home).join("Library/Android/sdk/ndk"))
+    {
+        let mut versions: Vec<PathBuf> = entries.flatten().map(|e| e.path()).collect();
+        versions.sort();
+        roots.extend(versions);
     }
     for root in roots {
         for candidate in [
@@ -82,7 +81,6 @@ pub(crate) fn discover_simpleperf() -> Option<PathBuf> {
 
 #[cfg(test)]
 mod tests {
-    use super::*;
 
     #[cfg(windows)]
     #[test]

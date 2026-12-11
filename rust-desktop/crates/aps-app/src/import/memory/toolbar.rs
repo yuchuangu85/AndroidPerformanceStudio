@@ -553,8 +553,10 @@ mod tests {
 
     #[test]
     fn evidence_keeps_all_warnings_and_mapping_status() {
-        let mut snapshot = MemorySnapshot::default();
-        snapshot.source_digest = "digest".into();
+        let mut snapshot = MemorySnapshot {
+            source_digest: "digest".into(),
+            ..MemorySnapshot::default()
+        };
         snapshot.metadata.warnings = (0..12).map(|index| format!("warning-{index}")).collect();
 
         let lines = evidence_lines(&snapshot, true, 42, Language::English);

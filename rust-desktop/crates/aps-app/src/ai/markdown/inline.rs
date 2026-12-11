@@ -94,11 +94,11 @@ fn push_text(segments: &mut Vec<InlineSegment>, text: &str, style: InlineStyle) 
     if text.is_empty() {
         return;
     }
-    if let Some(last) = segments.last_mut() {
-        if last.style == style {
-            last.text.push_str(text);
-            return;
-        }
+    if let Some(last) = segments.last_mut()
+        && last.style == style
+    {
+        last.text.push_str(text);
+        return;
     }
     segments.push(InlineSegment {
         text: text.to_owned(),
@@ -223,15 +223,13 @@ impl Parser {
                         && target_end.is_some()
                         && self.safe_http_target(target_start + 1, target_end.unwrap_or(limit))
                     {
-                        let Some((nested, _)) = self.parse(
+                        let (nested, _) = self.parse(
                             label_start,
                             label_end,
                             None,
                             depth + 1,
                             style.merge(InlineStyle::link()),
-                        ) else {
-                            return None;
-                        };
+                        )?;
                         for segment in nested {
                             push_text(&mut segments, &segment.text, segment.style);
                         }
@@ -245,17 +243,18 @@ impl Parser {
             }
             if character == '*' || character == '_' || character == '~' {
                 let width = self.run_end(index, limit) - index;
-                if let Some(close) = closing {
-                    if close.starts_with(character) && self.can_close(index, width, limit) {
-                        let matches = if close.chars().count() == 1 {
-                            width % 2 == 1
-                        } else {
-                            width >= close.chars().count()
-                        };
-                        if matches {
-                            push_range(&mut segments, &self.chars, plain_start, index, style);
-                            return Some((segments, index + close.chars().count()));
-                        }
+                if let Some(close) = closing
+                    && close.starts_with(character)
+                    && self.can_close(index, width, limit)
+                {
+                    let matches = if close.chars().count() == 1 {
+                        width % 2 == 1
+                    } else {
+                        width >= close.chars().count()
+                    };
+                    if matches {
+                        push_range(&mut segments, &self.chars, plain_start, index, style);
+                        return Some((segments, index + close.chars().count()));
                     }
                 }
                 if (character == '~' && width != 2) || (character != '~' && width > 3) {
@@ -277,15 +276,13 @@ impl Parser {
                             ..style
                         },
                     };
-                    let Some((nested, end)) = self.parse(
+                    let (nested, end) = self.parse(
                         index + marker.chars().count(),
                         limit,
                         Some(&marker),
                         depth + 1,
                         nested_style,
-                    ) else {
-                        return None;
-                    };
+                    )?;
                     push_range(&mut segments, &self.chars, plain_start, index, style);
                     for segment in nested {
                         push_text(&mut segments, &segment.text, segment.style);

@@ -144,7 +144,7 @@ fn check_section(
     if section.size == 0 && section.offset == 0 {
         return Ok(());
     }
-    if section.offset < minimum || section.offset % 8 != 0 {
+    if section.offset < minimum || !section.offset.is_multiple_of(8) {
         return Err(format!("perf.data {label} offset is invalid"));
     }
     let end = section

@@ -231,12 +231,11 @@ fn selected_provider<'a>(
     if selected.is_none() && provider_id != "openai" {
         return Err(LocalImportFailure::UnsupportedConfig);
     }
-    if let Some(provider) = selected {
-        if let Some(wire_api) = provider.text("wire_api")? {
-            if wire_api != "responses" {
-                return Err(LocalImportFailure::UnsupportedConfig);
-            }
-        }
+    if let Some(provider) = selected
+        && let Some(wire_api) = provider.text("wire_api")?
+        && wire_api != "responses"
+    {
+        return Err(LocalImportFailure::UnsupportedConfig);
     }
     Ok(selected)
 }
@@ -907,10 +906,11 @@ impl TomlParser<'_> {
                 self.assignment(&current, 0)?;
             }
             self.scanner.whitespace(false);
-            if let Some(next) = self.scanner.peek(0) {
-                if next != '\r' && next != '\n' {
-                    return Err(LocalImportFailure::Malformed);
-                }
+            if let Some(next) = self.scanner.peek(0)
+                && next != '\r'
+                && next != '\n'
+            {
+                return Err(LocalImportFailure::Malformed);
             }
             self.scanner.whitespace(true);
         }

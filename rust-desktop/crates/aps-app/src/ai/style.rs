@@ -130,11 +130,19 @@ pub fn question_width(message_width: f32) -> f32 {
 
 impl DshChatColors {
     pub fn code_background(self) -> Rgba {
-        if self.dark { rgb(0x1b1b1c) } else { rgb(0xf9fafb) }
+        if self.dark {
+            rgb(0x1b1b1c)
+        } else {
+            rgb(0xf9fafb)
+        }
     }
 
     pub fn inline_code_background(self) -> Rgba {
-        if self.dark { rgb(0x2c2c2e) } else { rgb(0xebeef2) }
+        if self.dark {
+            rgb(0x2c2c2e)
+        } else {
+            rgb(0xebeef2)
+        }
     }
 }
 

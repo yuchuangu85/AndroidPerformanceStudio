@@ -221,13 +221,12 @@ fn parse_traces(row: &Map<String, Value>, base_dir: Option<&Path>) -> Result<Vec
                 .as_object()
                 .and_then(|object| text(object, &["filePath"]))
                 .or_else(|| output.as_str().map(str::to_string));
-            if let Some(raw) = raw {
-                if [".trace", ".perfetto-trace", ".pftrace"]
+            if let Some(raw) = raw
+                && [".trace", ".perfetto-trace", ".pftrace"]
                     .iter()
                     .any(|suffix| raw.ends_with(suffix))
-                {
-                    push_distinct(&mut traces, resolve(base_dir, &raw));
-                }
+            {
+                push_distinct(&mut traces, resolve(base_dir, &raw));
             }
         }
     }

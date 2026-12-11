@@ -13,9 +13,10 @@ use aps_frame::{
 };
 use aps_ui_foundation::{Language, TextKey};
 
+#[cfg(test)]
+use aps_frame::FRAME_TIMELINE_JANK_TAG;
 pub(in crate::frame) use aps_frame::{
-    FRAME_TIMELINE_JANK_TAG, filter_analysis, format_millis, frame_timeline_status,
-    is_problem_frame,
+    filter_analysis, format_millis, frame_timeline_status, is_problem_frame,
 };
 
 const NANOS_PER_MILLISECOND: f64 = 1_000_000.0;
@@ -86,10 +87,10 @@ impl FrameOperationStatus {
 
 // ---------------- selection and navigation ----------------
 
-pub(in crate::frame) fn selected_frame<'a>(
-    analysis: &'a FrameAnalysisResult,
+pub(in crate::frame) fn selected_frame(
+    analysis: &FrameAnalysisResult,
     selected_frame_id: Option<u64>,
-) -> Option<&'a AnalyzedFrame> {
+) -> Option<&AnalyzedFrame> {
     selected_frame_id
         .and_then(|id| {
             analysis
@@ -403,23 +404,23 @@ pub(in crate::frame) fn problem_evidence(frame: &AnalyzedFrame, language: Langua
             TextKey::FrameBudget,
             format_millis(Some(budget)),
         ));
-        if let Some(duration) = frame.sample.resolved_duration_ns() {
-            if duration > budget {
-                parts.push(language.format(
-                    TextKey::FrameOverBudgetBy,
-                    &[("value1", &format_millis(Some(duration - budget)))],
-                ));
-            }
-        }
-    }
-    if let Some(missed) = frame.missed_vsync_count {
-        if missed > 0 {
-            parts.push(label_with_value(
-                language,
-                TextKey::FrameMissedVsync,
-                missed,
+        if let Some(duration) = frame.sample.resolved_duration_ns()
+            && duration > budget
+        {
+            parts.push(language.format(
+                TextKey::FrameOverBudgetBy,
+                &[("value1", &format_millis(Some(duration - budget)))],
             ));
         }
+    }
+    if let Some(missed) = frame.missed_vsync_count
+        && missed > 0
+    {
+        parts.push(label_with_value(
+            language,
+            TextKey::FrameMissedVsync,
+            missed,
+        ));
     }
     if !frame.platform_jank_types.is_empty() {
         let names: Vec<String> = frame

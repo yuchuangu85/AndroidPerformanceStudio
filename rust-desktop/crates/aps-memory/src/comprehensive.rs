@@ -303,10 +303,10 @@ impl ComprehensiveSession {
         check_root(root)?;
         self.verify_artifacts(root)?;
         let dest = root.join("manifest.json");
-        if let Ok(metadata) = fs::symlink_metadata(&dest) {
-            if !metadata.is_file() {
-                return Err("Manifest must be a regular file".into());
-            }
+        if let Ok(metadata) = fs::symlink_metadata(&dest)
+            && !metadata.is_file()
+        {
+            return Err("Manifest must be a regular file".into());
         }
         let bytes = serde_json::to_vec_pretty(self).map_err(|e| e.to_string())?;
         aps_json::parse_slice(&bytes, manifest_limits()).map_err(|e| e.to_string())?;
@@ -567,10 +567,10 @@ fn finish_smaps(
     let Some(mapping) = mappings.last_mut() else {
         return Ok(());
     };
-    if let Some(size) = fields.get("Size") {
-        if Some(*size) != mapping.accounting.virtual_kib {
-            return Err("smaps Size contradicts map range".into());
-        }
+    if let Some(size) = fields.get("Size")
+        && Some(*size) != mapping.accounting.virtual_kib
+    {
+        return Err("smaps Size contradicts map range".into());
     }
     let pair = |a: &str, b: &str| -> Result<Option<u64>, String> {
         match (fields.get(a), fields.get(b)) {

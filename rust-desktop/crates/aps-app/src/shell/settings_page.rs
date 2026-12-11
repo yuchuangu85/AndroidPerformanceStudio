@@ -1305,16 +1305,18 @@ impl Studio {
                     ),
                 )
                 .when(self.settings.simpleperf_viewer_engine == 2, |card| {
-                    card.child(div().flex().child(
-                        studio::text_button(
-                            "settings-simpleperf-open-online",
-                            lang.text(TextKey::SettingsUiOpenFirefoxProfiler),
-                            true,
-                            false,
-                            &colors,
-                        )
-                        .on_click(|_, _, cx| cx.open_url(crate::firefox_viewer::OFFICIAL_URL)),
-                    ))
+                    card.child(
+                        div().flex().child(
+                            studio::text_button(
+                                "settings-simpleperf-open-online",
+                                lang.text(TextKey::SettingsUiOpenFirefoxProfiler),
+                                true,
+                                false,
+                                &colors,
+                            )
+                            .on_click(|_, _, cx| cx.open_url(crate::firefox_viewer::OFFICIAL_URL)),
+                        ),
+                    )
                 })
                 .child(studio::supporting(
                     lang.text(TextKey::SettingsUiViewerHint),
@@ -1335,7 +1337,10 @@ impl Studio {
     fn user_guide_card(&self, colors: &StudioColors, cx: &mut Context<Self>) -> Div {
         let lang = self.settings.language;
         studio::card(colors)
-            .child(studio::section_title(lang.text(TextKey::SettingsUiGuide), colors))
+            .child(studio::section_title(
+                lang.text(TextKey::SettingsUiGuide),
+                colors,
+            ))
             .child(studio::supporting(
                 lang.text(TextKey::SettingsUiUserGuideDescription),
                 colors,
@@ -2125,7 +2130,7 @@ mod tests {
         assert!(page.contains("this.select_settings_page(page)"));
         assert!(page.contains(".track_scroll(&self.settings_scroll)"));
 
-        let shell = include_str!("../shell.rs");
+        let shell = crate::shell::SHELL_SOURCE;
         let selection = shell
             .split("fn select_settings_page(")
             .nth(1)

@@ -1969,8 +1969,8 @@ mod tests {
         }
     }
 
-    /// The Compose category order is fixed and the credential field is masked and
-    /// cleared after save.
+    // The Compose category order is fixed and the credential field is masked and
+    // cleared after save.
 
     /// Compose Policy retains a bounded history window instead of clearing all;
     /// Compose Agent/Skill use the package-import management cards.

@@ -167,10 +167,10 @@ impl BenchmarkWorkspace {
     /// demo reports so a native UI check can capture those states without native input.
     #[cfg(debug_assertions)]
     fn maybe_debug_after_report(&mut self, cx: &mut Context<Self>) {
-        if std::env::var_os("APS_RUST_BENCHMARK_DEMO_SELECT").is_some() {
-            if let Some(first) = self.state.comparisons().first() {
-                self.state.selected = Some(model::comparison_key(first));
-            }
+        if std::env::var_os("APS_RUST_BENCHMARK_DEMO_SELECT").is_some()
+            && let Some(first) = self.state.comparisons().first()
+        {
+            self.state.selected = Some(model::comparison_key(first));
         }
         match std::env::var("APS_RUST_BENCHMARK_DIALOG").as_deref() {
             Ok("compare") => self
@@ -202,15 +202,15 @@ impl BenchmarkWorkspace {
         let pdf = directory.join("benchmark-regression.pdf");
         let csv = directory.join("benchmark-regression.csv");
         let mut entries = Vec::new();
-        if write_pdf(&report, &gate, &pdf).is_ok() {
-            if let Ok(recorded) = index.record(&pdf, &title, "PDF") {
-                entries = recorded;
-            }
+        if write_pdf(&report, &gate, &pdf).is_ok()
+            && let Ok(recorded) = index.record(&pdf, &title, "PDF")
+        {
+            entries = recorded;
         }
-        if write_csv(&report, Some(&gate), &csv).is_ok() {
-            if let Ok(recorded) = index.record(&csv, &title, "CSV") {
-                entries = recorded;
-            }
+        if write_csv(&report, Some(&gate), &csv).is_ok()
+            && let Ok(recorded) = index.record(&csv, &title, "CSV")
+        {
+            entries = recorded;
         }
         self.state.recent_reports = entries;
         cx.notify();
@@ -293,7 +293,7 @@ impl BenchmarkWorkspace {
     fn export_directory(&self) -> PathBuf {
         self.data_dir
             .clone()
-            .unwrap_or_else(|| std::env::temp_dir())
+            .unwrap_or_else(std::env::temp_dir)
             .join(REPORT_DIRECTORY)
     }
 
@@ -568,28 +568,26 @@ impl BenchmarkWorkspace {
                             this.state.current_id = Some(id);
                             this.state.current = Some(run);
                         }
-                        if this.trend_generation == trend_generation {
-                            if let Some(metrics) = metrics {
-                                metrics.publish(&mut this.state);
-                            }
+                        if this.trend_generation == trend_generation
+                            && let Some(metrics) = metrics
+                        {
+                            metrics.publish(&mut this.state);
                         }
                         let policy_changed = this.state.regression_policy != policy
                             || this.state.gate_policy != gate_policy;
-                        if let Some((report, gate)) = comparison {
-                            if !policy_changed {
-                                this.state.report = Some(report);
-                                this.state.gate = Some(gate);
-                                this.state.reconcile_selection();
-                            }
+                        if let Some((report, gate)) = comparison
+                            && !policy_changed
+                        {
+                            this.state.report = Some(report);
+                            this.state.gate = Some(gate);
+                            this.state.reconcile_selection();
                         }
                         this.state.error = None;
                         this.state.import_timing = ImportTiming::completed(started);
                         #[cfg(debug_assertions)]
-                        if as_baseline {
-                            if let Some(current) = this.debug_demo_current.take() {
-                                this.select_current(current, cx);
-                                return;
-                            }
+                        if as_baseline && let Some(current) = this.debug_demo_current.take() {
+                            this.select_current(current, cx);
+                            return;
                         }
                         if policy_changed
                             && this.state.baseline.is_some()
@@ -927,10 +925,10 @@ impl BenchmarkWorkspace {
         let timeout = Duration::from_secs(timeout_secs.max(1));
         let task = cx.background_executor().spawn(async move {
             let mut sink = move |chunk: &str| {
-                if let Ok(mut buffer) = output.lock() {
-                    if buffer.len() < MAX_ORCHESTRATION_OUTPUT {
-                        buffer.push_str(chunk);
-                    }
+                if let Ok(mut buffer) = output.lock()
+                    && buffer.len() < MAX_ORCHESTRATION_OUTPUT
+                {
+                    buffer.push_str(chunk);
                 }
             };
             run_macrobenchmark(&command, timeout, cancel, &mut sink)

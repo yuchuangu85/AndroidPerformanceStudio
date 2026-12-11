@@ -762,7 +762,7 @@ mod tests {
         let snapshot_id = refreshed
             .active_snapshot_id
             .expect("successful refresh publishes a snapshot");
-        let storage = Storage::open(&data_dir.join("aps-metadata.sqlite3")).unwrap();
+        let storage = Storage::open(data_dir.join("aps-metadata.sqlite3")).unwrap();
         let (files, symbols) = storage.snapshot_counts(snapshot_id).unwrap();
         eprintln!("stored files {files} symbols {symbols}");
         let rss = std::process::Command::new("ps")

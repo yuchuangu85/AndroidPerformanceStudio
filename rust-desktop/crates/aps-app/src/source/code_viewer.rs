@@ -1417,16 +1417,16 @@ impl Element for CodeText {
                 },
             ));
         }
-        if let Some(selection) = &self.selection {
-            if selection.start < selection.end {
-                layers.push((
-                    selection.clone(),
-                    HighlightStyle {
-                        background_color: Some(palette::color(palette::SELECTION)),
-                        ..Default::default()
-                    },
-                ));
-            }
+        if let Some(selection) = &self.selection
+            && selection.start < selection.end
+        {
+            layers.push((
+                selection.clone(),
+                HighlightStyle {
+                    background_color: Some(palette::color(palette::SELECTION)),
+                    ..Default::default()
+                },
+            ));
         }
         let highlights = merge_highlights(self.line.text.len(), layers);
         self.styled_text =
@@ -1776,7 +1776,7 @@ impl SourceCodeViewer {
         self.pending_scroll = highlighted_line_index(self.highlighted_range, self.line_count);
         // Clearing emits selection events; defer it so the participant callback
         // never updates this entity while `set_document` already holds it.
-        window.defer(cx, |window, cx| TextSelection::clear(window, cx));
+        window.defer(cx, TextSelection::clear);
         // Parse off the UI thread: the line tokenizer paints immediately, the
         // tree-sitter pass replaces the spans when done. The tree itself is
         // dropped inside the task, so only the token lines are retained.

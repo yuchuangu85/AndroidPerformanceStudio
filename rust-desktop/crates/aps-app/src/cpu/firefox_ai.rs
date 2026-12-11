@@ -797,7 +797,7 @@ mod tests {
 
     #[test]
     fn live_firefox_ai_routing_enqueues_before_background_wait_without_native_fallback() {
-        let shell = include_str!("../shell.rs");
+        let shell = crate::shell::SHELL_SOURCE;
         let prepare = shell
             .split("pub(crate) fn prepare_ai(")
             .nth(1)
@@ -815,7 +815,7 @@ mod tests {
         assert!(live.contains("firefox_ai_binding_is_current(binding)"));
         assert!(live.contains("studio.present_ai_request(origin, result"));
         assert!(!live.contains(".analysis_request()"));
-        let native = include_str!("../cpu.rs")
+        let native = include_str!("workspace.rs")
             .split("pub fn analysis_request(")
             .nth(1)
             .unwrap()

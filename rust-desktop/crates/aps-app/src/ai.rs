@@ -576,14 +576,12 @@ impl AiWorkspace {
         };
         let preferences = runtime.preferences();
         let provider = preferences.active_provider;
-        if !refresh {
-            if let Some(models) = runtime.cached_models(provider) {
-                self.state.models = models;
-                self.state.models_error = None;
-                self.state.models_loading = false;
-                cx.notify();
-                return;
-            }
+        if !refresh && let Some(models) = runtime.cached_models(provider) {
+            self.state.models = models;
+            self.state.models_error = None;
+            self.state.models_loading = false;
+            cx.notify();
+            return;
         }
         let epoch = self.epoch;
         self.state.models_loading = true;
@@ -781,10 +779,10 @@ impl AiWorkspace {
             return;
         }
         let mut frozen_context = context.clone();
-        if let Some(request) = frozen_context.as_mut() {
-            if !include_source {
-                request.clear_source_context();
-            }
+        if let Some(request) = frozen_context.as_mut()
+            && !include_source
+        {
+            request.clear_source_context();
         }
         let needs_guard = frozen_context
             .as_ref()
@@ -940,17 +938,17 @@ impl AiWorkspace {
         self.state.add_activity(run_id.clone(), "run", "started");
         cx.notify();
         let task = cx.background_executor().spawn(async move {
-            if let Some(guard) = source_guard {
-                if guard.validate().is_err() {
-                    runtime.cancel();
-                    return Err(aps_ai::runtime::RuntimeError::Context);
-                }
+            if let Some(guard) = source_guard
+                && guard.validate().is_err()
+            {
+                runtime.cancel();
+                return Err(aps_ai::runtime::RuntimeError::Context);
             }
-            if let Some(g) = &opt_guard {
-                if g.validate().is_err() {
-                    runtime.cancel();
-                    return Err(aps_ai::runtime::RuntimeError::Context);
-                }
+            if let Some(g) = &opt_guard
+                && g.validate().is_err()
+            {
+                runtime.cancel();
+                return Err(aps_ai::runtime::RuntimeError::Context);
             }
             let outcome = runtime.execute_with_outcome(frozen).await?;
             let diff = opt_guard.and_then(|guard| guard.review(&outcome.result).transpose());
@@ -1125,10 +1123,8 @@ impl AiWorkspace {
                 if reload_sessions {
                     this.reload_sessions(cx);
                 }
-                if reload_transcript {
-                    if let Some(id) = conversation_id {
-                        this.load_transcript(id, cx);
-                    }
+                if reload_transcript && let Some(id) = conversation_id {
+                    this.load_transcript(id, cx);
                 }
                 cx.notify();
             })
@@ -1380,13 +1376,21 @@ impl AiWorkspace {
             let result = match picker.await {
                 Ok(Ok(Some(paths))) if paths.len() == 1 => {
                     let path = paths.into_iter().next().unwrap();
-                    Some(cx.background_executor().spawn(async move {
-                        let text = markdown::read_document(&path).ok_or(())?;
-                        Ok(state::MarkdownDocument {
-                            title: path.file_name().ok_or(())?.to_string_lossy().into_owned(),
-                            text: text.into(),
-                        })
-                    }).await)
+                    Some(
+                        cx.background_executor()
+                            .spawn(async move {
+                                let text = markdown::read_document(&path).ok_or(())?;
+                                Ok(state::MarkdownDocument {
+                                    title: path
+                                        .file_name()
+                                        .ok_or(())?
+                                        .to_string_lossy()
+                                        .into_owned(),
+                                    text: text.into(),
+                                })
+                            })
+                            .await,
+                    )
                 }
                 Ok(Err(_)) => Some(Err(())),
                 _ => None,
@@ -1394,7 +1398,10 @@ impl AiWorkspace {
             let _ = this.update(cx, |this, cx| {
                 this.picking_markdown = false;
                 if this.state.pending_approval.is_none() && result.is_some() {
-                    this.state.dialogs = state::Dialogs { markdown: result, ..Default::default() };
+                    this.state.dialogs = state::Dialogs {
+                        markdown: result,
+                        ..Default::default()
+                    };
                 }
                 cx.notify();
             });
@@ -1685,11 +1692,12 @@ impl Render for AiWorkspace {
                 window.defer(cx, move |window, cx| callback(window, cx));
             }
         }
-        if let Some(question) = self.auto_send.take() {
-            if !self.state.busy && !question.trim().is_empty() {
-                self.state.draft = question;
-                self.send(window, cx);
-            }
+        if let Some(question) = self.auto_send.take()
+            && !self.state.busy
+            && !question.trim().is_empty()
+        {
+            self.state.draft = question;
+            self.send(window, cx);
         }
         let page = page::render(self, window, cx);
         let chrome_dialogs = dialogs::render(self, window, cx);

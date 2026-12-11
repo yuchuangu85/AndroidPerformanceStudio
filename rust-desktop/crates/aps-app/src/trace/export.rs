@@ -60,7 +60,7 @@ pub(in crate::trace) fn export_raw_trace(source: &Path, destination: &Path) -> R
         let _ = fs::remove_file(&temporary);
         return Err("Trace changed while it was exported".to_owned());
     }
-    if let Err(_) = fs::rename(&temporary, destination) {
+    if fs::rename(&temporary, destination).is_err() {
         let _ = fs::remove_file(destination);
         if fs::rename(&temporary, destination).is_err() {
             let _ = fs::remove_file(&temporary);
@@ -88,7 +88,7 @@ pub(in crate::trace) fn export_session_package(
         let _ = fs::remove_file(&temporary);
         return result;
     }
-    if let Err(_) = fs::rename(&temporary, destination) {
+    if fs::rename(&temporary, destination).is_err() {
         let _ = fs::remove_file(destination);
         if fs::rename(&temporary, destination).is_err() {
             let _ = fs::remove_file(&temporary);
@@ -436,7 +436,7 @@ mod tests {
 
         assert!(export_raw_trace(&source, &source).is_err());
         assert!(export_raw_trace(&directory.path().join("missing.pftrace"), &destination).is_err());
-        assert!(export_raw_trace(&source, &directory.path()).is_err());
+        assert!(export_raw_trace(&source, directory.path()).is_err());
     }
 
     #[test]

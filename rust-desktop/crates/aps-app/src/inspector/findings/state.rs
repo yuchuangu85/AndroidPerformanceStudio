@@ -1,6 +1,6 @@
 use super::*;
 
-pub(super) struct PreparedFinding {
+pub(crate) struct PreparedFinding {
     pub index: usize,
     pub severity: FindingSeverity,
     pub problem: SharedString,

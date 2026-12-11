@@ -192,7 +192,7 @@ fn source_block<'a>(source: &'a str, marker: &str) -> &'a str {
 #[test]
 fn preview_and_findings_share_nearest_reveal_without_treating_drags_as_clicks() {
     let compact = |source: &str| source.split_whitespace().collect::<String>();
-    let source = compact(include_str!("../../inspector.rs"));
+    let source = compact(crate::inspector::INSPECTOR_SOURCE);
     let selection = source.find("this.selected=canvas_hit(").unwrap();
     let start = source[..selection].rfind(".on_mouse_up(").unwrap();
     let click = source_block(&source[start..], ".on_mouse_up(");

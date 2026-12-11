@@ -151,12 +151,16 @@ fn snapshot_chart(
             || unavailable.to_owned(),
             |value| format!("{:.1}°C", value as f32 / 10.),
         );
-    let minimum_label = has_temperature
-        .then(|| format!("{minimum:.1}"))
-        .unwrap_or_else(|| unavailable.to_owned());
-    let maximum_label = has_temperature
-        .then(|| format!("{maximum:.1}"))
-        .unwrap_or_else(|| unavailable.to_owned());
+    let minimum_label = if has_temperature {
+        format!("{minimum:.1}")
+    } else {
+        unavailable.to_owned()
+    };
+    let maximum_label = if has_temperature {
+        format!("{maximum:.1}")
+    } else {
+        unavailable.to_owned()
+    };
     let legend = language.format(
         TextKey::BatteryWorkspaceSnapshotLegend,
         &[
@@ -203,7 +207,7 @@ fn history_chart(
     language: Language,
     colors: &studio::StudioColors,
 ) -> Div {
-    let mut card = studio::card(colors)
+    let card = studio::card(colors)
         .flex_1()
         .min_w_0()
         .flex_shrink_0()

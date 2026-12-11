@@ -247,19 +247,18 @@ fn run_inner(target: &CaptureTarget, control: &LiveControl) -> Result<Arc<HarSes
             let mut draining = false;
             let mut stop_deadline = None;
             loop {
-                if control.cancelled()
+                if (control.cancelled()
                     || control.stopping()
                     || started.elapsed() >= MAX_DURATION
                     || collector.capture.event_count >= MAX_EVENTS
-                    || collector.calls.len() >= MAX_REQUESTS
+                    || collector.calls.len() >= MAX_REQUESTS)
+                    && !draining
                 {
-                    if !draining {
-                        collector.capture.limit_reached = started.elapsed() >= MAX_DURATION
-                            || collector.capture.event_count >= MAX_EVENTS
-                            || collector.calls.len() >= MAX_REQUESTS;
-                        draining = true;
-                        stop_deadline = Some(Instant::now() + STOP_TIMEOUT);
-                    }
+                    collector.capture.limit_reached = started.elapsed() >= MAX_DURATION
+                        || collector.capture.event_count >= MAX_EVENTS
+                        || collector.calls.len() >= MAX_REQUESTS;
+                    draining = true;
+                    stop_deadline = Some(Instant::now() + STOP_TIMEOUT);
                 }
                 if stop_deadline.is_some_and(|deadline| Instant::now() >= deadline) {
                     return Err("Network Agent STOP drain exceeded its deadline; capture completeness is unverified".into());
@@ -1232,25 +1231,26 @@ impl TcpdumpParser {
                 if let Some(index) = flow.pending.back().copied() {
                     self.pending[index].host = Some(host.to_owned());
                 }
-            } else if !flow.http_seen && !flow.tls_seen {
-                if let Some(host) = extract_domain(text) {
-                    flow.tls_seen = true;
-                    self.pending.push(PendingRequest {
-                        method: "OTHER",
-                        path: "/".into(),
-                        host: Some(host),
-                        start_ns: self.start.elapsed().as_nanos() as u64,
-                        status: 0,
-                        end_ns: None,
-                        tls: true,
-                    });
-                }
+            } else if !flow.http_seen
+                && !flow.tls_seen
+                && let Some(host) = extract_domain(text)
+            {
+                flow.tls_seen = true;
+                self.pending.push(PendingRequest {
+                    method: "OTHER",
+                    path: "/".into(),
+                    host: Some(host),
+                    start_ns: self.start.elapsed().as_nanos() as u64,
+                    status: 0,
+                    end_ns: None,
+                    tls: true,
+                });
             }
-        } else if let Some(status) = parse_response_status(text) {
-            if let Some(index) = flow.pending.pop_front() {
-                self.pending[index].status = status;
-                self.pending[index].end_ns = Some(self.start.elapsed().as_nanos() as u64);
-            }
+        } else if let Some(status) = parse_response_status(text)
+            && let Some(index) = flow.pending.pop_front()
+        {
+            self.pending[index].status = status;
+            self.pending[index].end_ns = Some(self.start.elapsed().as_nanos() as u64);
         }
     }
 
@@ -1497,10 +1497,10 @@ fn target_ports(
             if fields.len() < 8 || fields[7].parse::<u32>().ok() != Some(uid) {
                 continue;
             }
-            if let Some((_, port)) = fields[1].rsplit_once(':') {
-                if let Ok(port) = u16::from_str_radix(port, 16) {
-                    ports.insert(port);
-                }
+            if let Some((_, port)) = fields[1].rsplit_once(':')
+                && let Ok(port) = u16::from_str_radix(port, 16)
+            {
+                ports.insert(port);
             }
         }
     }

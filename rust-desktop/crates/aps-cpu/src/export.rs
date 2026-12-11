@@ -1021,7 +1021,7 @@ fn put_varint(output: &mut Vec<u8>, mut value: u64) {
 }
 
 fn put_field_varint(output: &mut Vec<u8>, field: u32, value: u64) {
-    put_varint(output, (u64::from(field) << 3) | 0);
+    put_varint(output, u64::from(field) << 3);
     put_varint(output, value);
 }
 

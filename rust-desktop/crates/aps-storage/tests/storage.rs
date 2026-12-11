@@ -357,7 +357,9 @@ fn source_repository_round_trips_workspace_snapshot_files_symbols_and_candidates
         ..candidate.clone()
     };
     assert!(storage.save_candidates(&[unknown]).is_err());
-    storage.save_candidates(&[candidate.clone()]).unwrap();
+    storage
+        .save_candidates(std::slice::from_ref(&candidate))
+        .unwrap();
     assert_eq!(
         storage.candidate(candidate.id).unwrap(),
         Some(candidate.clone())

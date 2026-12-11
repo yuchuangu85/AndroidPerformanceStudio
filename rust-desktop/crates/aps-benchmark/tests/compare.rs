@@ -10,11 +10,12 @@ use aps_benchmark::{
 use common::{case, comparison, metric, report, run};
 
 fn policy() -> RegressionPolicy {
-    let mut policy = RegressionPolicy::default();
-    policy.relative_threshold_percent = Some(5.0);
-    policy.minimum_sample_count = 3;
-    policy.bootstrap_iterations = 400;
-    policy
+    RegressionPolicy {
+        relative_threshold_percent: Some(5.0),
+        minimum_sample_count: 3,
+        bootstrap_iterations: 400,
+        ..RegressionPolicy::default()
+    }
 }
 
 fn sample_case(scenario: Scenario, samples: &[f64]) -> BenchmarkCase {

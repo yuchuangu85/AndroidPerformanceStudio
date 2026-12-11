@@ -813,8 +813,7 @@ fn inspector_table(
             .id(("memory-inspector-header", sort_column as usize))
             .cursor_pointer()
             .on_click(move |_, _, cx| {
-                let _ =
-                    sort_entity.update(cx, |this, cx| this.memory_sort_inspector(sort_column, cx));
+                sort_entity.update(cx, |this, cx| this.memory_sort_inspector(sort_column, cx));
             }),
         );
     }
@@ -972,7 +971,7 @@ fn inspector_row(
         .on_mouse_down(MouseButton::Left, move |_, _, cx| {
             cx.stop_propagation();
             if let Some(path) = selection_path.clone() {
-                let _ = row_entity.update(cx, |this, cx| {
+                row_entity.update(cx, |this, cx| {
                     this.memory_select_inspector_row(path, cx);
                 });
             }
@@ -1032,7 +1031,7 @@ fn field_array_paging_row(
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();
                 if can_previous {
-                    let _ = previous_entity.update(cx, |this, cx| {
+                    previous_entity.update(cx, |this, cx| {
                         this.memory_page_field_array(previous_path.clone(), target, previous, cx);
                     });
                 }
@@ -1052,7 +1051,7 @@ fn field_array_paging_row(
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();
                 if can_next {
-                    let _ = next_entity.update(cx, |this, cx| {
+                    next_entity.update(cx, |this, cx| {
                         this.memory_page_field_array(next_path.clone(), target, next, cx);
                     });
                 }
@@ -1116,7 +1115,7 @@ fn inspector_label_cell(
             )
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();
-                let _ = disclosure_entity.update(cx, |this, cx| {
+                disclosure_entity.update(cx, |this, cx| {
                     if let Some(path) = reference_path.clone() {
                         this.memory_toggle_reference(path, navigate, cx);
                         return;
@@ -1622,10 +1621,10 @@ fn reference_visible(
     if !nearest_only {
         return true;
     }
-    if let (Some(detail_depth), Some(depth)) = (detail_depth, field.depth) {
-        if depth < detail_depth {
-            return true;
-        }
+    if let (Some(detail_depth), Some(depth)) = (detail_depth, field.depth)
+        && depth < detail_depth
+    {
+        return true;
     }
     field
         .target_object_id
@@ -1788,7 +1787,7 @@ fn grouped_integer(value: u64) -> String {
     let digits = value.to_string();
     let mut out = String::with_capacity(digits.len() + digits.len() / 3);
     for (index, character) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index) % 3 == 0 {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
             out.push(',');
         }
         out.push(character);

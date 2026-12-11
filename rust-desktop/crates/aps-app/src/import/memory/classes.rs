@@ -560,7 +560,7 @@ impl ImportWorkspace {
                 .iter()
                 .map(|stats| (stats.class_name.clone(), stats.shallow_size))
                 .collect();
-            classes.sort_by(|left, right| right.1.cmp(&left.1));
+            classes.sort_by_key(|entry| std::cmp::Reverse(entry.1));
             classes.truncate(4);
             classes
         };
@@ -1245,7 +1245,7 @@ fn classifier_row(
         disclosure_button(("memory-classifier-toggle", index), expanded, colors.accent)
             .on_click(move |_, _, cx| {
                 cx.stop_propagation();
-                let _ = toggle_entity.update(cx, |this, cx| {
+                toggle_entity.update(cx, |this, cx| {
                     if let Some(row) = toggle_rows.get(index) {
                         this.memory_toggle_classifier(row, cx)
                     }
@@ -1333,7 +1333,7 @@ fn classifier_row(
     let click_entity = entity.clone();
     element
         .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-            let _ = click_entity.update(cx, |this, cx| {
+            click_entity.update(cx, |this, cx| {
                 if let Some(row) = click_rows.get(index) {
                     this.memory_select_classifier(row.clone(), cx)
                 }
@@ -1427,7 +1427,7 @@ fn instance_row(
             colors,
         ))
         .on_mouse_down(MouseButton::Left, move |_, _, cx| {
-            let _ = entity.update(cx, |this, cx| {
+            entity.update(cx, |this, cx| {
                 if binding
                     .as_ref()
                     .is_some_and(|binding| this.drilldown_instance_is_current(binding, object_id))
@@ -1634,7 +1634,7 @@ fn integer(value: u64) -> String {
     let digits = value.to_string();
     let mut output = String::with_capacity(digits.len() + digits.len() / 3);
     for (index, character) in digits.chars().enumerate() {
-        if index > 0 && (digits.len() - index) % 3 == 0 {
+        if index > 0 && (digits.len() - index).is_multiple_of(3) {
             output.push(',');
         }
         output.push(character);
@@ -1701,7 +1701,7 @@ impl InstancePage {
 
     fn previous_offset(self) -> Option<usize> {
         if self.offset > 0 {
-            Some(self.offset.saturating_sub(self.page_size.max(1)).max(0))
+            Some(self.offset.saturating_sub(self.page_size.max(1)))
         } else {
             None
         }

@@ -719,10 +719,8 @@ impl AiRuntime {
         kind: ProviderKind,
         refresh: bool,
     ) -> Result<Vec<String>, String> {
-        if !refresh {
-            if let Some(models) = self.cached_models(kind) {
-                return Ok(models);
-            }
+        if !refresh && let Some(models) = self.cached_models(kind) {
+            return Ok(models);
         }
         let preferences = self.preferences();
         let connection = preferences.connection(kind).clone();
@@ -1040,10 +1038,10 @@ impl AiRuntime {
             // especially before any legacy MCP process can be spawned.
             request.validate().map_err(|_| RuntimeError::Context)?;
         }
-        if !options.include_source {
-            if let Some(context) = &mut effective_context {
-                context.clear_source_context();
-            }
+        if !options.include_source
+            && let Some(context) = &mut effective_context
+        {
+            context.clear_source_context();
         }
         if let Some(context) = &mut effective_context {
             crate::mcp::hydrate(context).map_err(|_| RuntimeError::Context)?;
@@ -1301,18 +1299,18 @@ impl AiRuntime {
         if record.analysis_session_id != session_id {
             return Err("E_IMMUTABLE_CONTEXT".into());
         }
-        if let Some(last) = record.turns.last() {
-            if !last.status.terminal() {
-                store.save_failed(
-                    conversation_id,
-                    &last.run_id,
-                    RunStatus::Cancelled,
-                    "E_AI_SUPERSEDED",
-                )?;
-                record = store
-                    .record(conversation_id)?
-                    .ok_or("E_CONVERSATION_UNAVAILABLE")?;
-            }
+        if let Some(last) = record.turns.last()
+            && !last.status.terminal()
+        {
+            store.save_failed(
+                conversation_id,
+                &last.run_id,
+                RunStatus::Cancelled,
+                "E_AI_SUPERSEDED",
+            )?;
+            record = store
+                .record(conversation_id)?
+                .ok_or("E_CONVERSATION_UNAVAILABLE")?;
         }
         let generation = record.turns.len() as u64 + 1;
         record.turns.push(ConversationTurn {

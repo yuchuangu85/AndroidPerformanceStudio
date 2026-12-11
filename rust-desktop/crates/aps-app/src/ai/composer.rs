@@ -322,7 +322,8 @@ pub fn render(
         let bind_entity = list_entity.clone();
         let include_entity = list_entity.clone();
         let include_enabled = can_include_source;
-        let context_button = context_button.dropdown_menu(move |menu, _, _| {
+
+        context_button.dropdown_menu(move |menu, _, _| {
             let bind_entity = bind_entity.clone();
             let include_entity = include_entity.clone();
             menu.item(
@@ -341,8 +342,7 @@ pub fn render(
                         });
                     }),
             )
-        });
-        context_button
+        })
     });
     actions = actions.child(widgets::icon_button(
         prompt_entity,

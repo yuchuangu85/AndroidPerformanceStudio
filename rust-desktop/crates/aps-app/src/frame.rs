@@ -151,7 +151,8 @@ impl FrameWorkspace {
         let data_dir = settings_path
             .and_then(Path::parent)
             .map(|root| root.join("frame-profiler"));
-        let mut this = Self {
+
+        Self {
             language,
             session_store: sessions::FrameSessionStore::new(
                 data_dir.clone().unwrap_or_default().join("sessions"),
@@ -192,8 +193,7 @@ impl FrameWorkspace {
             mcp_publication: None,
             comparison: Default::default(),
             probe_labels: Default::default(),
-        };
-        this
+        }
     }
 
     pub fn set_language(
@@ -956,7 +956,7 @@ impl FrameWorkspace {
             }
             let final_artifact = raw_artifact
                 .clone()
-                .analyzed(&processed.tool_version, processed.capabilities.clone());
+                .analyzed(&processed.tool_version, processed.capabilities);
             let session_id = format!(
                 "perfetto-{}",
                 final_artifact.id.trim_start_matches("frame-").to_owned()
@@ -1051,16 +1051,16 @@ impl FrameWorkspace {
                         trace_digest,
                         mut recording,
                     )) => {
-                        if let Some(dir) = this.data_dir.as_deref() {
-                            if let Err(error) = final_artifact.save(Some(dir)) {
-                                this.operation_status =
-                                    Some(model::FrameOperationStatus::CaptureStopped {
-                                        frame_count: 0,
-                                    });
-                                this.error = Some(error);
-                                cx.notify();
-                                return;
-                            }
+                        if let Some(dir) = this.data_dir.as_deref()
+                            && let Err(error) = final_artifact.save(Some(dir))
+                        {
+                            this.operation_status =
+                                Some(model::FrameOperationStatus::CaptureStopped {
+                                    frame_count: 0,
+                                });
+                            this.error = Some(error);
+                            cx.notify();
+                            return;
                         }
                         this.imported_file_name = None;
                         this.perfetto_trace_file = final_artifact.trace_path.clone();
@@ -1175,7 +1175,7 @@ impl FrameWorkspace {
         let dialog = cx.prompt_for_new_path(&directory, Some("frame-analysis.csv"));
         cx.spawn(async move |this, cx| {
             let result = dialog.await;
-            this.update(cx, |this, cx| match result {
+            this.update(cx, |this, _cx| match result {
                 Ok(Ok(Some(path))) => match export::export_csv(&analysis, &path) {
                     Ok(()) => {
                         this.operation_status = Some(model::FrameOperationStatus::Exported {
@@ -1616,7 +1616,7 @@ fn import_perfetto_blocking(
     raw_artifact.verify_analysis(processed.source_digest)?;
     let final_artifact = raw_artifact
         .clone()
-        .analyzed(&processed.tool_version, processed.capabilities.clone());
+        .analyzed(&processed.tool_version, processed.capabilities);
     if let Some(dir) = data_dir.as_deref() {
         final_artifact.save(Some(dir))?;
     }

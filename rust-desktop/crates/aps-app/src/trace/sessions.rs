@@ -179,7 +179,7 @@ impl SessionIndex {
     pub(in crate::trace) fn list(&self, limit: usize) -> Result<Vec<SessionRecord>, String> {
         let _guard = self.lock_guard()?;
         let mut records = self.read()?;
-        records.sort_by(|left, right| right.captured_unix_ms.cmp(&left.captured_unix_ms));
+        records.sort_by_key(|record| std::cmp::Reverse(record.captured_unix_ms));
         records.truncate(limit.min(MAX_SESSIONS));
         Ok(records)
     }
@@ -345,7 +345,7 @@ impl BookmarkIndex {
         bookmarks.retain(|existing| existing.id != bookmark.id);
         bookmarks.push(bookmark);
         if bookmarks.len() > MAX_BOOKMARKS {
-            bookmarks.sort_by(|left, right| right.created_unix_ms.cmp(&left.created_unix_ms));
+            bookmarks.sort_by_key(|bookmark| std::cmp::Reverse(bookmark.created_unix_ms));
             bookmarks.truncate(MAX_BOOKMARKS);
         }
         self.write(&bookmarks)

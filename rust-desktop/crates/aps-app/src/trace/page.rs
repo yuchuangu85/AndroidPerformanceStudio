@@ -857,7 +857,7 @@ fn session_row(
                 .cursor_pointer()
                 .on_click(move |_, _, cx| {
                     let session_id = session_id.clone();
-                    let _ = entity_click.update(cx, |this, cx| this.select_session(session_id, cx));
+                    entity_click.update(cx, |this, cx| this.select_session(session_id, cx));
                 })
                 .child(
                     div()
@@ -907,8 +907,7 @@ fn session_row(
                             )
                             .on_click(move |_, _, cx| {
                                 let open_id = open_id.clone();
-                                let _ = open_entity
-                                    .update(cx, |this, cx| this.open_session(open_id, cx));
+                                open_entity.update(cx, |this, cx| this.open_session(open_id, cx));
                             }),
                         )
                         .child(
@@ -921,7 +920,7 @@ fn session_row(
                             )
                             .on_click(move |_, _, cx| {
                                 let delete_id = delete_id.clone();
-                                let _ = delete_entity
+                                delete_entity
                                     .update(cx, |this, cx| this.delete_session(delete_id, cx));
                             }),
                         ),
@@ -1035,8 +1034,7 @@ fn bookmark_row(
                         colors,
                     )
                     .on_click(move |_, _, cx| {
-                        let _ =
-                            go_entity.update(cx, |this, cx| this.open_in_timeline(timestamp, cx));
+                        go_entity.update(cx, |this, cx| this.open_in_timeline(timestamp, cx));
                     }),
                 )
                 .child(
@@ -1049,8 +1047,7 @@ fn bookmark_row(
                     )
                     .on_click(move |_, _, cx| {
                         let delete_id = delete_id.clone();
-                        let _ = delete_entity
-                            .update(cx, |this, cx| this.delete_bookmark(delete_id, cx));
+                        delete_entity.update(cx, |this, cx| this.delete_bookmark(delete_id, cx));
                     }),
                 ),
         )
@@ -1333,7 +1330,7 @@ fn evidence_anchors(
                 colors,
             )
             .on_click(move |_, _, cx| {
-                let _ = entity.update(cx, |this, cx| this.open_in_timeline(timestamp, cx));
+                entity.update(cx, |this, cx| this.open_in_timeline(timestamp, cx));
             }),
         );
     }
@@ -2458,7 +2455,7 @@ fn row_actions(
                 colors,
             )
             .on_click(move |_, _, cx| {
-                let _ = go_entity.update(cx, |this, cx| {
+                go_entity.update(cx, |this, cx| {
                     if let Some(timestamp) = timestamp {
                         this.open_in_timeline(timestamp, cx);
                     } else {
@@ -2476,7 +2473,7 @@ fn row_actions(
                 colors,
             )
             .on_click(move |_, _, cx| {
-                let _ = bookmark_entity.update(cx, |this, cx| {
+                bookmark_entity.update(cx, |this, cx| {
                     if let Some(request) = bookmark.clone() {
                         this.add_bookmark(request, cx);
                     } else {

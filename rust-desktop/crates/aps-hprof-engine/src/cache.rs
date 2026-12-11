@@ -65,12 +65,12 @@ pub fn open_or_parse(
     } else {
         None
     };
-    if let Some(cache_path) = cache_path.as_deref() {
-        if let Ok(Some(heap)) = load(cache_path, path, &digest, source.len()) {
-            source.check(path)?;
-            heap.check_source()?;
-            return Ok((heap, Status::Hit));
-        }
+    if let Some(cache_path) = cache_path.as_deref()
+        && let Ok(Some(heap)) = load(cache_path, path, &digest, source.len())
+    {
+        source.check(path)?;
+        heap.check_source()?;
+        return Ok((heap, Status::Hit));
     }
 
     let heap = Heap::open(path)?;

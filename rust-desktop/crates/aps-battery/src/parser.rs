@@ -256,7 +256,7 @@ pub fn parse_history(text: &str) -> Vec<crate::BatteryHistoryEvent> {
         .filter(|line| !line.is_empty())
         .map(|line| {
             let elapsed_ms = line
-                .split(|character| matches!(character, ':' | ',' | ';' | ' '))
+                .split([':', ',', ';', ' '])
                 .next()
                 .and_then(|value| value.parse::<u64>().ok());
             let marker = line
@@ -360,13 +360,11 @@ fn parse_energy(text: &str, uid: u32) -> Result<BTreeMap<String, f64>, String> {
         };
         let parsed_uid = if let Some(identity) = identity.trim().strip_prefix('u') {
             identity.split_once('a').and_then(|(user, app)| {
-                Some(
-                    user.parse::<u32>()
-                        .ok()?
-                        .checked_mul(100_000)?
-                        .checked_add(10_000)?
-                        .checked_add(app.parse().ok()?)?,
-                )
+                user.parse::<u32>()
+                    .ok()?
+                    .checked_mul(100_000)?
+                    .checked_add(10_000)?
+                    .checked_add(app.parse().ok()?)
             })
         } else {
             identity.trim().parse::<u32>().ok()
@@ -379,10 +377,10 @@ fn parse_energy(text: &str, uid: u32) -> Result<BTreeMap<String, f64>, String> {
             .next()
             .and_then(|value| value.parse::<f64>().ok())
             .filter(|value| value.is_finite() && *value >= 0.0);
-        if let Some(total) = total {
-            if energy.insert("total".into(), total).is_some() {
-                return Err("Ambiguous repeated UID modeled-energy totals".into());
-            }
+        if let Some(total) = total
+            && energy.insert("total".into(), total).is_some()
+        {
+            return Err("Ambiguous repeated UID modeled-energy totals".into());
         }
         for token in data
             .split(|character: char| character.is_whitespace() || matches!(character, '(' | ')'))
@@ -401,10 +399,9 @@ fn parse_energy(text: &str, uid: u32) -> Result<BTreeMap<String, f64>, String> {
                 .parse::<f64>()
                 .ok()
                 .filter(|value| value.is_finite() && *value >= 0.0)
+                && energy.insert(component.into(), value).is_some()
             {
-                if energy.insert(component.into(), value).is_some() {
-                    return Err("Duplicate UID modeled-energy component".into());
-                }
+                return Err("Duplicate UID modeled-energy component".into());
             }
         }
     }

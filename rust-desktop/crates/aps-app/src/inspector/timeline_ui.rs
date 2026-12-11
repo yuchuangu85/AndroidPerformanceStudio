@@ -277,7 +277,7 @@ mod tests {
         assert!(strip.contains("self.timeline_scroll.scroll_to_item(index)"));
         assert!(strip.contains(".pb(px(6.))"));
         assert!(strip.contains("self.timeline.frames().is_empty()"));
-        let owner = include_str!("../inspector.rs");
+        let owner = crate::inspector::INSPECTOR_SOURCE;
         assert!(owner.contains(
             ".child(workspace)\n            .child(timeline)\n            .child(status)"
         ));

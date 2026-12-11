@@ -71,14 +71,13 @@ pub fn build(
     language: ReportLanguage,
 ) -> Result<Prompt, ChatError> {
     let question = question.map(str::trim).filter(|value| !value.is_empty());
-    if let Some(question) = question {
-        if question.len() > 4096
+    if let Some(question) = question
+        && (question.len() > 4096
             || question
                 .chars()
-                .any(|c| c.is_control() && c != '\n' && c != '\r' && c != '\t')
-        {
-            return Err(ChatError::QuestionLimit);
-        }
+                .any(|c| c.is_control() && c != '\n' && c != '\r' && c != '\t'))
+    {
+        return Err(ChatError::QuestionLimit);
     }
     let direct = context.is_none();
     if direct && question.is_none() {
@@ -470,6 +469,15 @@ impl std::fmt::Display for ChatError {
     }
 }
 
+trait BoolNot {
+    fn not(self) -> bool;
+}
+impl BoolNot for bool {
+    fn not(self) -> bool {
+        !self
+    }
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
@@ -800,14 +808,5 @@ mod tests {
         assert!(prompt.instructions.contains("sampledNetBytes"));
         assert!(prompt.instructions.contains("not Java retained size"));
         assert!(prompt.payload.get("untrustedConversationContext").is_none());
-    }
-}
-
-trait BoolNot {
-    fn not(self) -> bool;
-}
-impl BoolNot for bool {
-    fn not(self) -> bool {
-        !self
     }
 }

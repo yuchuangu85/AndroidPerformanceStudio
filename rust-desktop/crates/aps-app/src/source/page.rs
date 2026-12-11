@@ -210,7 +210,7 @@ pub(super) fn render(
     }
 
     let entity = cx.entity().downgrade();
-    let mut root = div()
+    let root = div()
         .id("source-page")
         .size_full()
         .flex()
@@ -618,14 +618,14 @@ fn workspaces_pane(
         .gap(px(studio::metrics::CARD_GAP))
         .w(px(content_width))
         .p(px(studio::metrics::WORKSPACE_PADDING));
-    if this.add_in_flight {
-        if let Some(progress) = this.add_progress.as_ref() {
-            let pending_name = this
-                .add_display_name
-                .clone()
-                .unwrap_or_else(|| language.text(TextKey::SourceAddLocal).to_owned());
-            column = column.child(add_progress_card(progress, &pending_name, language, colors));
-        }
+    if this.add_in_flight
+        && let Some(progress) = this.add_progress.as_ref()
+    {
+        let pending_name = this
+            .add_display_name
+            .clone()
+            .unwrap_or_else(|| language.text(TextKey::SourceAddLocal).to_owned());
+        column = column.child(add_progress_card(progress, &pending_name, language, colors));
     }
     if !this.list_loaded {
         column = column.child(pane_status(
@@ -1059,7 +1059,7 @@ fn tree_row(
                 .child(div().w(px(5.)))
                 .child(label)
                 .on_click(move |_, _, cx| {
-                    let _ = entity.update(cx, |this, cx| {
+                    entity.update(cx, |this, cx| {
                         this.ui.toggle_directory(&directory_path);
                         cx.notify();
                     });
@@ -1079,7 +1079,7 @@ fn tree_row(
                 .child(div().w(px(5.)))
                 .child(label)
                 .on_click(move |_, _, cx| {
-                    let _ = entity.update(cx, |this, cx| {
+                    entity.update(cx, |this, cx| {
                         this.open_file(file_path.clone(), None, cx);
                     });
                 });
@@ -1291,22 +1291,22 @@ fn source_pane(
         );
     }
 
-    if let Some(candidate) = this.candidate.as_ref() {
-        if !candidate.reasons.is_empty() {
-            let reasons = candidate
-                .reasons
-                .iter()
-                .map(|reason| localized_reason(language, reason))
-                .collect::<Vec<_>>()
-                .join(" · ");
-            column = column.child(
-                div()
-                    .w_full()
-                    .text_size(px(FONT_SUPPORTING))
-                    .text_color(colors.secondary_text)
-                    .child(reasons),
-            );
-        }
+    if let Some(candidate) = this.candidate.as_ref()
+        && !candidate.reasons.is_empty()
+    {
+        let reasons = candidate
+            .reasons
+            .iter()
+            .map(|reason| localized_reason(language, reason))
+            .collect::<Vec<_>>()
+            .join(" · ");
+        column = column.child(
+            div()
+                .w_full()
+                .text_size(px(FONT_SUPPORTING))
+                .text_color(colors.secondary_text)
+                .child(reasons),
+        );
     }
 
     if this
@@ -1356,7 +1356,7 @@ fn source_pane(
         );
     } else if !no_selection {
         if !this.lsp_usages.is_empty() {
-            column = column.child(lsp_usages_panel(this, language, &colors, cx));
+            column = column.child(lsp_usages_panel(this, language, colors, cx));
         }
         column = column.child(
             div()

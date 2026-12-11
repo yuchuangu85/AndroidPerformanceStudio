@@ -26,7 +26,7 @@ pub fn render(
     let showing_archived = workspace.state.showing_archived;
     let selected = workspace.state.selected_conversation_id.clone();
 
-    let mut sidebar = div()
+    let sidebar = div()
         .id(ElementId::Name("ai-chat-sidebar".into()))
         .w(px(tokens::SIDEBAR_WIDTH))
         .flex_shrink_0()

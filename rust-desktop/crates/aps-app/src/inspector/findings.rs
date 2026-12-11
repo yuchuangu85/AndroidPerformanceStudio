@@ -319,7 +319,7 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn findings_header_and_rows_keep_problem_and_description_in_separate_columns() {
-        let source = include_str!("../inspector.rs");
+        let source = crate::inspector::INSPECTOR_SOURCE;
         let header = source
             .split_once("fn findings_table_header(")
             .unwrap()

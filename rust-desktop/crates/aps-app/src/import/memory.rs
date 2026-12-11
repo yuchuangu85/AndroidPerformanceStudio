@@ -2,8 +2,8 @@
 //!
 //! All heap analysis runs in the isolated `aps-memory` worker; this module owns
 //! the GPUI state machine, background queries and the Compose-shaped page.
-pub(super) mod comprehensive;
 pub(super) mod advanced;
+pub(super) mod comprehensive;
 pub(crate) use advanced::{OpenVerifiedArtSource, OpenVerifiedNativeSource};
 pub(super) mod ai;
 pub(super) mod auxiliary;
@@ -61,7 +61,7 @@ impl ImportWorkspace {
         width: f32,
         cx: &mut Context<Self>,
     ) {
-        let width = width.max(40.0).min(640.0);
+        let width = width.clamp(40.0, 640.0);
         let widths = match table {
             MemoryTable::Dashboard => &mut self.memory_state.dashboard_column_widths[..],
             MemoryTable::Classifier => &mut self.memory_state.classifier_column_widths[..],
@@ -178,22 +178,21 @@ impl ImportWorkspace {
             self.memory_state.refresh_presenter();
             // The selected classifier may no longer be visible; keep the
             // selection only when its id is still present.
-            if let Some(id) = self.memory_state.selected_classifier_id.clone() {
-                if !self
+            if let Some(id) = self.memory_state.selected_classifier_id.clone()
+                && !self
                     .memory_state
                     .classifier_rows
                     .iter()
                     .any(|row| row.id == id)
-                {
-                    self.memory_state.selected_classifier_id = None;
-                    self.memory_state.selected_class_label = None;
-                    self.memory_state.selected_class_name = None;
-                    self.memory_state.selected_class_heap = None;
-                    self.memory_state.selected_class_names.clear();
-                    self.memory_state.instances = None;
-                    self.memory_state.selected_object = None;
-                    self.memory_state.detail = None;
-                }
+            {
+                self.memory_state.selected_classifier_id = None;
+                self.memory_state.selected_class_label = None;
+                self.memory_state.selected_class_name = None;
+                self.memory_state.selected_class_heap = None;
+                self.memory_state.selected_class_names.clear();
+                self.memory_state.instances = None;
+                self.memory_state.selected_object = None;
+                self.memory_state.detail = None;
             }
         }
         cx.notify();
@@ -544,10 +543,8 @@ impl ImportWorkspace {
         } else {
             false
         };
-        if opened {
-            if let Some(target_object_id) = target_object_id {
-                self.memory_load_inspector_child(target_object_id, 0, cx);
-            }
+        if opened && let Some(target_object_id) = target_object_id {
+            self.memory_load_inspector_child(target_object_id, 0, cx);
         }
         cx.notify();
     }
@@ -1056,10 +1053,10 @@ impl ImportWorkspace {
             }
             fn first_leaf(rows: &[ClassifierRow], wanted: Option<&str>) -> Option<ClassifierRow> {
                 for row in rows {
-                    if let Some(name) = row.class_name.as_ref() {
-                        if wanted.is_none_or(|wanted| wanted == name) {
-                            return Some(row.clone());
-                        }
+                    if let Some(name) = row.class_name.as_ref()
+                        && wanted.is_none_or(|wanted| wanted == name)
+                    {
+                        return Some(row.clone());
                     }
                     if let Some(found) = first_leaf(&row.children, wanted) {
                         return Some(found);

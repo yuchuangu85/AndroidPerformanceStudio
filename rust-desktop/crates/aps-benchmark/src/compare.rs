@@ -394,14 +394,8 @@ fn cohort_field(
     current: Option<String>,
     compare_some_values: bool,
 ) {
-    if baseline.is_none() || current.is_none() {
-        issues.push(CompatibilityIssue {
-            field: field.to_string(),
-            baseline,
-            current,
-            hard: true,
-        });
-    } else if compare_some_values && baseline != current {
+    let missing = baseline.is_none() || current.is_none();
+    if missing || (compare_some_values && baseline != current) {
         issues.push(CompatibilityIssue {
             field: field.to_string(),
             baseline,

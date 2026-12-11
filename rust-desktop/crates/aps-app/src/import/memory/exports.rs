@@ -526,7 +526,7 @@ fn retained_total(snapshot: &MemorySnapshot) -> u64 {
         .sum()
 }
 
-fn top_classes<'a>(snapshot: &'a MemorySnapshot) -> Vec<&'a ClassStats> {
+fn top_classes(snapshot: &MemorySnapshot) -> Vec<&ClassStats> {
     let mut classes: Vec<&ClassStats> = snapshot.classes.iter().collect();
     classes.sort_by(|left, right| {
         right

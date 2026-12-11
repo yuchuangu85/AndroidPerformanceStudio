@@ -492,10 +492,7 @@ pub fn evidence_page(
                     let matches = query.is_empty()
                         || format!(
                             "{} {:?} {}",
-                            match counter.report_key() {
-                                Some(key) => key,
-                                None => "radio_active",
-                            },
+                            counter.report_key().unwrap_or("radio_active"),
                             value,
                             counter.unit()
                         )

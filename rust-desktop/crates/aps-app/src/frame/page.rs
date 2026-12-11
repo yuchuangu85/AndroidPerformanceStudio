@@ -15,9 +15,7 @@ use super::detail_data::DetailSectionKey;
 use super::model;
 use crate::studio::{self, FONT_BODY, FONT_SUPPORTING, FONT_TITLE, StudioColors};
 use aps_frame::analysis::{AnalyzedFrame, DeadlineMissCluster, FrameAnalysisResult};
-use aps_frame::{
-    FrameDeadlineVerdict, FrameSource, FrameTimelineStatus, FrameViewFilter, JankSeverity,
-};
+use aps_frame::{FrameSource, FrameTimelineStatus, FrameViewFilter, JankSeverity};
 use aps_ui_foundation::{Language, TextKey};
 use gpui_kit::{
     component::{
@@ -617,7 +615,6 @@ fn status_bar(this: &FrameWorkspace, colors: &StudioColors) -> AnyElement {
                     colors,
                 )
                 .on_click({
-                    let copy = copy;
                     move |_, _, cx| {
                         cx.write_to_clipboard(ClipboardItem::new_string(copy.clone()));
                     }
@@ -2304,7 +2301,7 @@ fn problem_row(
         })
         .cursor_pointer()
         .on_click(move |_, _, cx| {
-            let _ = entity.update(cx, |this, cx| this.select_frame(frame_id, cx));
+            entity.update(cx, |this, cx| this.select_frame(frame_id, cx));
         })
         .child(
             div()

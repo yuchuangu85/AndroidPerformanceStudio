@@ -79,10 +79,10 @@ impl Session {
             let path = argument(args, "path")?.as_str()?;
             let digest = argument(args, "sourceDigest")?.as_str()?;
             cache::validate_digest(digest)?;
-            if let Some(value) = request.as_map()?.get("sourceDigest") {
-                if value.as_str()? != digest {
-                    return Err("sourceDigest mismatch".into());
-                }
+            if let Some(value) = request.as_map()?.get("sourceDigest")
+                && value.as_str()? != digest
+            {
+                return Err("sourceDigest mismatch".into());
             }
             self.source_digest = digest.to_owned();
             let mapping = argument(args, "mapping")?

@@ -2829,7 +2829,7 @@ mod tests {
         assert_eq!(isolated, [point(px(120.), px(70.))]);
         let path = path.unwrap();
         assert!(!path.vertices.is_empty());
-        for triangle in path.vertices.chunks_exact(3) {
+        for triangle in path.vertices.as_chunks::<3>().0 {
             assert!(
                 triangle.iter().all(|vertex| vertex.xy_position.x < px(50.))
                     || triangle.iter().all(|vertex| vertex.xy_position.x > px(70.))

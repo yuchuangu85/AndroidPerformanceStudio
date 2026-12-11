@@ -523,7 +523,7 @@ fn override_application_menu_title(language: Language) {
     let Some(item) = menu.itemAtIndex(0) else {
         return;
     };
-    let title = NSString::from_str(&language.text(TextKey::FoundationAndroidPerformanceStudio));
+    let title = NSString::from_str(language.text(TextKey::FoundationAndroidPerformanceStudio));
     item.setTitle(&title);
 }
 
@@ -551,7 +551,7 @@ pub(crate) fn strip(
     #[cfg(target_os = "macos")]
     {
         let _ = (menus, dispatch, colors);
-        return div().into_any_element();
+        div().into_any_element()
     }
     #[cfg(not(target_os = "macos"))]
     {

@@ -208,7 +208,7 @@ fn run_selector(
         .dropdown_menu(move |menu, _, _| {
             let mut menu = menu;
             if items.is_empty() {
-                return menu.item(PopupMenuItem::new(hint.clone()).disabled(true));
+                return menu.item(PopupMenuItem::new(hint).disabled(true));
             }
             for (option_id, option_label) in &items {
                 let entity = entity.clone();

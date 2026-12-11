@@ -85,7 +85,7 @@ fn dominator_can_expand(state: &MemoryState, object_id: u64) -> bool {
     state
         .dominator_child_totals
         .get(&object_id)
-        .map_or(true, |total| *total != 0)
+        .is_none_or(|total| *total != 0)
 }
 
 fn child_page_range(page: &DominatorsPage, language: Language) -> String {
@@ -428,7 +428,7 @@ fn dominator_row(
                         colors.accent,
                     )
                     .on_click(move |_, _, cx| {
-                        let _ = toggle_entity.update(cx, |this, cx| {
+                        toggle_entity.update(cx, |this, cx| {
                             this.memory_toggle_dominator(object_id, cx);
                         });
                         cx.stop_propagation();
@@ -500,7 +500,7 @@ fn dominator_row(
                 )
                 .cursor_pointer()
                 .on_click(move |_, _, cx| {
-                    let _ = select_entity.update(cx, |this, cx| {
+                    select_entity.update(cx, |this, cx| {
                         this.memory_select_dominator(object_id, cx);
                     });
                 })
@@ -764,7 +764,7 @@ impl ImportWorkspace {
                 )
                 .flex_shrink_0()
                 .on_click(move |_, _, cx| {
-                    let _ = match_entity.update(cx, |this, cx| {
+                    match_entity.update(cx, |this, cx| {
                         this.memory_set_match_case(!match_case, cx);
                     });
                 }),
@@ -779,7 +779,7 @@ impl ImportWorkspace {
                 )
                 .flex_shrink_0()
                 .on_click(move |_, _, cx| {
-                    let _ = regex_entity.update(cx, |this, cx| {
+                    regex_entity.update(cx, |this, cx| {
                         this.memory_set_regex(!use_regex, cx);
                     });
                 }),

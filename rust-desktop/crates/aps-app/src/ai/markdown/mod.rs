@@ -654,8 +654,8 @@ fn remove_indent(line: &str, count: usize) -> String {
 fn paragraph_text(lines: &[String]) -> String {
     let mut output = String::new();
     for (index, line) in lines.iter().enumerate() {
-        let unescaped_backslash = line.ends_with('\\')
-            && line.bytes().rev().take_while(|&b| b == b'\\').count() % 2 == 1;
+        let unescaped_backslash =
+            line.ends_with('\\') && line.bytes().rev().take_while(|&b| b == b'\\').count() % 2 == 1;
         let continues = index + 1 < lines.len();
         let text = if continues && unescaped_backslash {
             line[..line.len() - 1].trim()
@@ -664,7 +664,11 @@ fn paragraph_text(lines: &[String]) -> String {
         };
         output.push_str(text);
         if continues {
-            output.push(if unescaped_backslash || line.ends_with("  ") { '\n' } else { ' ' });
+            output.push(if unescaped_backslash || line.ends_with("  ") {
+                '\n'
+            } else {
+                ' '
+            });
         }
     }
     output
@@ -689,7 +693,9 @@ mod tests {
         assert!(matches!(&blocks[2], Block::Quote(_)));
         assert!(matches!(&blocks[3], Block::List(list) if list.items[0].checked == Some(true)));
         assert!(matches!(&blocks[4], Block::Table { rows, .. } if rows[0][1] == "16 ms"));
-        assert!(matches!(&blocks[5], Block::Code { language, text } if language == "sql" && text == "SELECT 1;"));
+        assert!(
+            matches!(&blocks[5], Block::Code { language, text } if language == "sql" && text == "SELECT 1;")
+        );
     }
 
     #[test]

@@ -152,7 +152,7 @@ pub fn highlight_code(text: &str, language: &str) -> Vec<(Range<usize>, TokenKin
                 .find(|(_, value)| !value.is_alphanumeric() && *value != '_')
                 .map_or(bytes.len(), |(offset, _)| index + offset);
             let word = &text[index..end];
-            if KEYWORDS.iter().any(|keyword| *keyword == word) {
+            if KEYWORDS.contains(&word) {
                 tokens.push((index..end, TokenKind::Keyword));
             }
             index = end;
@@ -387,7 +387,11 @@ fn render_table(
         all_rows.push(row);
     }
     for (row_index, cells) in all_rows.iter().enumerate() {
-        let mut row_div = div().w_full().flex().border_b_1().border_color(colors.border);
+        let mut row_div = div()
+            .w_full()
+            .flex()
+            .border_b_1()
+            .border_color(colors.border);
         for (column, cell) in cells.iter().enumerate() {
             let alignment = alignments.get(column).copied().unwrap_or(Alignment::Left);
             let weight = if row_index == 0 {
@@ -401,7 +405,14 @@ fn render_table(
                     .px(px(16.))
                     .py(px(10.))
                     .when(column == 0, |cell| cell.pl_0())
-                    .child(inline_text(cell, colors, 15.0, 25.0, weight, alignment_style(alignment))),
+                    .child(inline_text(
+                        cell,
+                        colors,
+                        15.0,
+                        25.0,
+                        weight,
+                        alignment_style(alignment),
+                    )),
             );
         }
         table = table.child(row_div);

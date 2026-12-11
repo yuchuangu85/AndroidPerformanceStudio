@@ -187,7 +187,7 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn successful_captures_schedule_next_frame_and_sensitive_actions_pause_scan() {
-        let source = include_str!("../inspector.rs");
+        let source = crate::inspector::INSPECTOR_SOURCE;
         let captures = source
             .split_once("fn capture_once(")
             .unwrap()
@@ -219,7 +219,7 @@ mod tests {
 
     #[::core::prelude::v1::test]
     fn confirmation_still_only_authorizes_and_never_restarts_auto_scan() {
-        let source = include_str!("../inspector.rs");
+        let source = crate::inspector::INSPECTOR_SOURCE;
         let confirmation = source
             .split_once("let confirm_button = Button::new(")
             .unwrap()

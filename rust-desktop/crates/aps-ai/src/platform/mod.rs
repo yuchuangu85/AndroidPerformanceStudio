@@ -608,10 +608,10 @@ impl SecretBackend for MemoryBackend {
             .and_then(|text| AiSecret::new(&text).ok()))
     }
     fn clear(&self, slot: &str) -> Result<(), CredentialError> {
-        if let Ok(mut values) = self.values.lock() {
-            if let Some(mut value) = values.remove(slot) {
-                value.fill(0);
-            }
+        if let Ok(mut values) = self.values.lock()
+            && let Some(mut value) = values.remove(slot)
+        {
+            value.fill(0);
         }
         Ok(())
     }
@@ -894,11 +894,13 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         let path = dir.join("ai.json");
         let mut store = AiSettingsStore::open(&path).unwrap();
-        let mut preferences = AiPreferences::default();
-        preferences.active_provider = ProviderKind::Claude;
-        preferences.model = "claude-3-7-sonnet".into();
-        preferences.report_format = ReportFormat::Markdown;
-        preferences.report_language = ReportLanguage::English;
+        let mut preferences = AiPreferences {
+            active_provider: ProviderKind::Claude,
+            model: "claude-3-7-sonnet".into(),
+            report_format: ReportFormat::Markdown,
+            report_language: ReportLanguage::English,
+            ..AiPreferences::default()
+        };
         preferences.connection_mut(ProviderKind::Claude).endpoint =
             "https://api.anthropic.com".into();
         store.save(preferences.clone()).unwrap();

@@ -161,11 +161,10 @@ impl HierarchyCache {
         let isolation = IsolationState {
             root_id: isolation_root.clone(),
         };
-        let (start_index, end_index, _) = isolation
-            .range(&window.nodes)
-            .map_or((0, window.nodes.len(), 0), |(start, end, depth)| {
-                (start, end, depth)
-            });
+        let (start_index, end_index, _) =
+            isolation
+                .range(&window.nodes)
+                .unwrap_or((0, window.nodes.len(), 0));
         let isolation_base_depth = isolation
             .range(&window.nodes)
             .map(|(start, _, _)| display_depths[start]);

@@ -1951,7 +1951,7 @@ mod import_timing_tests {
 
     #[::core::prelude::v1::test]
     fn successful_capture_automatically_uses_the_shared_import_and_viewer() {
-        let capture = include_str!("trace/capture.rs")
+        let capture = include_str!("trace/capture/session.rs")
             .split("fn begin_completion(")
             .nth(1)
             .unwrap()

@@ -34,12 +34,14 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     let snapshot = session.snapshot(&cancel)?;
     let snapshot_time = phase.elapsed();
     let phase = Instant::now();
-    let mut filter = MemoryFilter::default();
-    filter.heap = snapshot
-        .per_heap_classes
-        .keys()
-        .find(|heap| heap.eq_ignore_ascii_case("app"))
-        .cloned();
+    let filter = MemoryFilter {
+        heap: snapshot
+            .per_heap_classes
+            .keys()
+            .find(|heap| heap.eq_ignore_ascii_case("app"))
+            .cloned(),
+        ..MemoryFilter::default()
+    };
     let leaks = aps_memory::leak_class_names(&snapshot);
     let ids = aps_memory::leak_object_ids(&snapshot);
     let duplicates = aps_memory::duplicate_bitmap_classes(&snapshot);
@@ -119,8 +121,10 @@ fn verify(
             );
             checks += 1;
         }
-        let mut filter = MemoryFilter::default();
-        filter.heap = heap.map(str::to_owned);
+        let filter = MemoryFilter {
+            heap: heap.map(str::to_owned),
+            ..MemoryFilter::default()
+        };
         assert!(
             aps_memory::classifier_rows(
                 &old_snapshot,
