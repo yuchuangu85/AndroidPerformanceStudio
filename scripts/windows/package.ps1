@@ -71,8 +71,9 @@ function Assert-StaticRuntime {
     param([string]$Dumpbin, [string[]]$Binaries)
     foreach ($binary in $Binaries) {
         $imports = (Invoke-CheckedNative $Dumpbin @('/nologo', '/dependents', $binary)) -join "`n"
-        # Windows supplies the UCRT on supported systems, but not the VC++ redistributable.
-        if ($imports -match '(?im)^\s*(?:vcruntime[\w.]*|msvcp[\w.]*|msvcr[\w.]*|concrt[\w.]*|vcomp[\w.]*|ucrtbased)\.dll\s*$') {
+        # Windows supplies UCRT (ucrtbase.dll) and legacy OS MSVCRT (msvcrt.dll),
+        # but not numbered/debug VC++ redistributables (vcruntime*, msvcp*, msvcr120*, msvcrtd*).
+        if ($imports -match '(?im)^\s*(?:vcruntime[\w.]*|msvcp[\w.]*|msvcr(?:\d[\w.]*|td)|concrt[\w.]*|vcomp[\w.]*|ucrtbased)\.dll\s*$') {
             throw "Unexpected VC++ runtime dependency in ${binary}: $($Matches[0].Trim()). Check target crt-static flags."
         }
     }
@@ -111,18 +112,34 @@ function New-WindowsPackage {
     $work = New-Item -ItemType Directory -Force -Path (Join-Path $output.FullName 'wix')
     $resources = Join-Path $output.FullName 'resources'
     $icon = Join-Path $repo 'rust-desktop/crates/aps-app/assets/icons/windows/app-icon.ico'
-    foreach ($name in @('aps-app.exe', 'aps-memory-worker.exe')) {
+    $exeNames = @(
+        'aps-app.exe',
+        'aps-memory-worker.exe',
+        'aps-mcp.exe',
+        'aps.exe',
+        'aps-orchestrator-mcp.exe',
+        'aps-benchmark.exe',
+        'aps-cpu-mcp.exe',
+        'aps-frame-mcp.exe'
+    )
+    foreach ($name in $exeNames) {
         Copy-Item -LiteralPath (Join-Path $repo "rust-desktop/target/x86_64-pc-windows-msvc/release/$name") -Destination $output.FullName -Force
     }
-    foreach ($required in @('firefox-profiler/index.html', 'perfetto-tools/trace_processor_shell.exe')) {
+    foreach ($required in @(
+        'firefox-profiler/index.html',
+        'perfetto-tools/trace_processor_shell.exe',
+        'adb-tools/adb.exe',
+        'adb-tools/manifest.properties'
+    )) {
         $path = Join-Path $resources $required
         if (-not (Test-Path -LiteralPath $path -PathType Leaf) -or (Get-Item -LiteralPath $path).Length -eq 0) {
             throw "Missing or empty bundled resource: $path"
         }
     }
     Assert-GuiSubsystem (Join-Path $output.FullName 'aps-app.exe')
-    $payload = @((Join-Path $output.FullName 'aps-app.exe'), (Join-Path $output.FullName 'aps-memory-worker.exe'), $resources)
-    $binaries = @($payload[0], $payload[1]) + @(Get-ChildItem -LiteralPath $resources -Recurse -File |
+    $exePaths = @($exeNames | ForEach-Object { Join-Path $output.FullName $_ })
+    $payload = $exePaths + @($resources)
+    $binaries = $exePaths + @(Get-ChildItem -LiteralPath $resources -Recurse -File |
         Where-Object { $_.Extension -in @('.exe', '.dll') } | ForEach-Object { $_.FullName })
     Assert-StaticRuntime (Find-Dumpbin) $binaries
     $basename = "aps-desktop-$ReleaseTag-windows-x86_64"

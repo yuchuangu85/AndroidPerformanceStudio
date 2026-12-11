@@ -10,6 +10,7 @@ pub enum AdbLocationSource {
     AdbEnvironment,
     AndroidHome,
     AndroidSdkRoot,
+    Bundled,
     Path,
     DefaultSdk,
 }
@@ -21,12 +22,13 @@ pub struct AdbLocation {
 }
 
 /// Snapshot-based lookup: no configuration directories or credential files are read.
-/// No bundle candidate is fabricated: packaged Rust ADB requires a separately
-/// implemented, checksum-verified resource manifest before it can join this list.
+/// Application-managed `resources/adb-tools` bundles are accepted only after passing
+/// full `manifest.properties` inventory and SHA-256 verification.
 pub struct AdbLocator {
     environment: BTreeMap<OsString, OsString>,
     home: Option<PathBuf>,
     sdk_root: Option<PathBuf>,
+    bundle_dirs: Vec<PathBuf>,
 }
 
 impl Default for AdbLocator {
@@ -59,6 +61,7 @@ impl AdbLocator {
             environment,
             home,
             sdk_root: configured_sdk().read().ok().and_then(|root| root.clone()),
+            bundle_dirs: default_bundle_dirs(),
         }
     }
 
@@ -71,7 +74,14 @@ impl AdbLocator {
             environment,
             home,
             sdk_root: None,
+            bundle_dirs: Vec::new(),
         }
+    }
+
+    /// Injects a candidate `adb-tools` bundle directory for deterministic tests or host adapters.
+    pub fn with_bundle_dir(mut self, bundle_dir: impl Into<PathBuf>) -> Self {
+        self.bundle_dirs.push(bundle_dir.into());
+        self
     }
 
     pub fn locate(&self, explicit: Option<&Path>) -> Result<AdbLocation, AdbError> {
@@ -100,6 +110,23 @@ impl AdbLocator {
                 candidates.push((sdk_executable(Path::new(root)), source));
             }
         }
+        let mut seen = HashSet::new();
+        for (path, source) in candidates.drain(..) {
+            if !seen.insert(path.clone()) {
+                continue;
+            }
+            if let Some(executable) = usable_executable(&path) {
+                return Ok(AdbLocation { executable, source });
+            }
+        }
+        for bundle_dir in &self.bundle_dirs {
+            if let Some(executable) = crate::bundle::verify_adb_bundle(bundle_dir) {
+                return Ok(AdbLocation {
+                    executable,
+                    source: AdbLocationSource::Bundled,
+                });
+            }
+        }
         if let Some(path) = self.environment_value("PATH") {
             for root in std::env::split_paths(path).filter(|path| path.is_absolute()) {
                 // Ignore empty/relative PATH elements rather than probing cwd.
@@ -121,7 +148,6 @@ impl AdbLocator {
                 candidates.push((sdk_executable(&root), AdbLocationSource::DefaultSdk));
             }
         }
-        let mut seen = HashSet::new();
         for (path, source) in candidates {
             if !seen.insert(path.clone()) {
                 continue;
@@ -154,6 +180,20 @@ fn executable_name() -> &'static str {
     } else {
         "adb"
     }
+}
+
+fn default_bundle_dirs() -> Vec<PathBuf> {
+    let mut dirs = Vec::new();
+    if let Ok(exe) = std::env::current_exe()
+        && let Some(parent) = exe.parent()
+    {
+        dirs.push(parent.join("resources").join("adb-tools"));
+    }
+    #[cfg(debug_assertions)]
+    if let Some(repo_root) = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(3) {
+        dirs.push(repo_root.join("build").join("adb-tools"));
+    }
+    dirs
 }
 
 fn sdk_executable(root: &Path) -> PathBuf {

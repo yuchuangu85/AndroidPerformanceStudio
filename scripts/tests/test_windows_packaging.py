@@ -170,14 +170,37 @@ class InstallerContractTest(unittest.TestCase):
         self.assertIsNone(self.product.find("w:Property[@Id='ARPNOREMOVE']", NS))
         self.assertIsNone(self.product.find("w:Property[@Id='ARPNOREPAIR']", NS))
 
-    def test_feature_installs_both_binaries_and_entire_resource_harvest(self):
+    def test_feature_installs_all_binaries_and_entire_resource_harvest(self):
         feature = self.product.find("w:Feature", NS)
-        self.assertEqual({"AppComponent", "WorkerComponent"},
-                         {ref.get("Id") for ref in feature.findall("w:ComponentRef", NS)})
+        self.assertEqual(
+            {
+                "AppComponent",
+                "WorkerComponent",
+                "McpComponent",
+                "CliComponent",
+                "OrchestratorMcpComponent",
+                "BenchmarkComponent",
+                "CpuMcpComponent",
+                "FrameMcpComponent",
+            },
+            {ref.get("Id") for ref in feature.findall("w:ComponentRef", NS)},
+        )
         self.assertEqual("BundledResources", feature.find("w:ComponentGroupRef", NS).get("Id"))
         self.assertEqual("resources", self.product.find(".//w:Directory[@Id='ResourcesDir']", NS).get("Name"))
         sources = {file.get("Source") for file in self.product.findall(".//w:File", NS)}
-        self.assertEqual({"$(var.PayloadSource)\\aps-app.exe", "$(var.PayloadSource)\\aps-memory-worker.exe"}, sources)
+        self.assertEqual(
+            {
+                "$(var.PayloadSource)\\aps-app.exe",
+                "$(var.PayloadSource)\\aps-memory-worker.exe",
+                "$(var.PayloadSource)\\aps-mcp.exe",
+                "$(var.PayloadSource)\\aps.exe",
+                "$(var.PayloadSource)\\aps-orchestrator-mcp.exe",
+                "$(var.PayloadSource)\\aps-benchmark.exe",
+                "$(var.PayloadSource)\\aps-cpu-mcp.exe",
+                "$(var.PayloadSource)\\aps-frame-mcp.exe",
+            },
+            sources,
+        )
 
 
 class WorkflowContractTest(unittest.TestCase):
@@ -225,12 +248,18 @@ class WorkflowContractTest(unittest.TestCase):
         publish = job(self.workflow, "publish")
         self.assertIn("needs: [linux, macos, windows]", publish)
         self.assertIn("pattern: packages-*", publish)
+        self.assertIn("SHA256SUMS.txt", publish)
         self.assertIn("gh release create", publish)
 
     def test_packaging_checks_full_resources_native_failures_and_both_artifacts(self):
         script = (WINDOWS / "package.ps1").read_text()
         self.assertIn("firefox-profiler/index.html", script)
         self.assertIn("perfetto-tools/trace_processor_shell.exe", script)
+        self.assertIn("adb-tools/adb.exe", script)
+        self.assertIn("adb-tools/manifest.properties", script)
+        for binary in ("aps-app.exe", "aps-memory-worker.exe", "aps-mcp.exe", "aps.exe",
+                       "aps-orchestrator-mcp.exe", "aps-benchmark.exe", "aps-cpu-mcp.exe", "aps-frame-mcp.exe"):
+            self.assertIn(binary, script)
         self.assertIn("Compress-Archive -LiteralPath $payload", script)
         self.assertIn("'BundledResources'", script)
         self.assertIn("'ResourcesDir'", script)
@@ -369,7 +398,8 @@ $message | ConvertTo-Json
 
     def test_runtime_import_guard_rejects_release_and_debug_redist_dlls(self):
         dlls = ["VCRUNTIME140.dll", "vcruntime140_1.dll", "MSVCP140_ATOMIC_WAIT.dll", "MSVCR120.dll",
-                "CONCRT140.dll", "VCOMP140.dll", "ucrtbased.dll", "KERNEL32.dll", "ucrtbase.dll"]
+                "msvcrtd.dll", "CONCRT140.dll", "VCOMP140.dll", "ucrtbased.dll",
+                "KERNEL32.dll", "ucrtbase.dll", "msvcrt.dll"]
         result = self.ps("""
 function Invoke-CheckedNative { "    $env:APS_TEST_IMPORT" }
 $results = @{}
@@ -380,7 +410,7 @@ foreach ($dll in ($env:APS_TEST_DLLS | ConvertFrom-Json)) {
 }
 $results | ConvertTo-Json -Compress
 """, APS_TEST_DLLS=json.dumps(dlls))
-        self.assertEqual({dll: "accepted" if dll in ("KERNEL32.dll", "ucrtbase.dll") else "rejected"
+        self.assertEqual({dll: "accepted" if dll in ("KERNEL32.dll", "ucrtbase.dll", "msvcrt.dll") else "rejected"
                           for dll in dlls}, result)
 
 

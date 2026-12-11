@@ -2,12 +2,12 @@
 
 ### Issue tracker
 
-Issues and PRDs for this repo live as GitHub issues, operated via the `gh` CLI. See `docs/agents/issue-tracker.md`.
+Issues and PRDs for this repo live as GitHub issues, operated via the `gh` CLI.
 
 ### Triage labels
 
-Five canonical triage roles mapped to the default label strings (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`). See `docs/agents/triage-labels.md`.
+Five canonical triage roles mapped to the default label strings (`needs-triage`, `needs-info`, `ready-for-agent`, `ready-for-human`, `wontfix`).
 
 ### Domain docs
 
-Single-context: `CONTEXT.md` at the repo root plus `docs/adr/` for decisions. See `docs/agents/domain.md`.
+Single-context: `CONTEXT.md` and `DESIGN.md` at the repo root, plus `rust-desktop/ARCHITECTURE.md` for Rust module boundaries.

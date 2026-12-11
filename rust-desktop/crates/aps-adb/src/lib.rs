@@ -3,11 +3,13 @@
 //! Methods are blocking and must run off the UI thread. No package install,
 //! root, push, port forwarding or capture mutation is exposed by this adapter.
 
+mod bundle;
 mod client;
 mod locator;
 mod model;
 mod package;
 
+pub use bundle::verify_adb_bundle;
 pub use client::AdbClient;
 pub use locator::{AdbLocation, AdbLocationSource, AdbLocator};
 pub use model::{

@@ -508,12 +508,35 @@ Dynamic section at offset 0xc00 contains 1 entry:
         self.stub("timeout", """\
             [ "$1" = --kill-after=5s ] && [ "$2" = 15s ] || exit 97
             shift 2
-            exec "$APS_TEST_REAL_TIMEOUT" --kill-after=0.1s 0.1s "$@"
+            exec "$APS_TEST_REAL_TIMEOUT" --kill-after=0.5s 0.5s "$@"
             """)
         for root in (self.stage, self.prefix):
             self.write(root / TOOL, '#!/bin/sh\nexec sleep 10\n', 0o755)
         self.expected = hashlib.sha256((self.stage / TOOL).read_bytes()).hexdigest()
         self.assert_rejected(self.run_verifier(APS_TEST_REAL_TIMEOUT=self.real_timeout), "version")
+
+
+    def test_verifies_companion_binaries_symlinks_and_bundled_adb_when_staged(self):
+        companions = ("aps-mcp", "aps", "aps-orchestrator-mcp", "aps-benchmark", "aps-cpu-mcp", "aps-frame-mcp")
+        adb_rel = LIB / "resources/adb-tools/adb"
+        manifest_rel = LIB / "resources/adb-tools/manifest.properties"
+        for root in (self.stage, self.prefix):
+            for name in companions:
+                self.write(root / LIB / name, '#!/bin/sh\nexit 99\n', 0o755)
+                (root / "usr/bin" / name).symlink_to("../lib/aps-desktop/" + name)
+            self.write(root / adb_rel, """\
+                #!/bin/sh
+                [ "$#" -eq 1 ] && [ "$1" = version ] || exit 98
+                printf 'Android Debug Bridge version 1.0.41\\nVersion 37.0.1\\n'
+                """, 0o755)
+            self.write(root / manifest_rel, "schemaVersion=1\nversion=37.0.1\n")
+        result = self.run_verifier()
+        self.assertEqual(0, result.returncode, result.stdout + result.stderr)
+
+        # Missing manifest in both staged and installed trees must fail closed at the ADB manifest check.
+        (self.stage / manifest_rel).unlink()
+        (self.prefix / manifest_rel).unlink()
+        self.assert_rejected(self.run_verifier(), "ADB manifest")
 
 
 if __name__ == "__main__":

@@ -29,7 +29,23 @@ expected="$(printf '%s' "$3" | tr 'A-F' 'a-f')"
 
 lib=usr/lib/aps-desktop
 tool="$prefix/$lib/resources/perfetto-tools/trace_processor_shell"
-binaries=("$lib/aps-app" "$lib/aps-memory-worker" "$lib/resources/perfetto-tools/trace_processor_shell")
+adb_tool="$prefix/$lib/resources/adb-tools/adb"
+user_binaries=(aps-app aps-memory-worker)
+for companion in aps-mcp aps aps-orchestrator-mcp aps-benchmark aps-cpu-mcp aps-frame-mcp; do
+  if [[ -e "$staged/$lib/$companion" || -L "$staged/$lib/$companion" ]]; then
+    user_binaries+=("$companion")
+  fi
+done
+binaries=()
+for binary in "${user_binaries[@]}"; do
+  binaries+=("$lib/$binary")
+done
+binaries+=("$lib/resources/perfetto-tools/trace_processor_shell")
+has_bundled_adb=0
+if [[ -e "$staged/$lib/resources/adb-tools/adb" || -L "$staged/$lib/resources/adb-tools/adb" ]]; then
+  has_bundled_adb=1
+  binaries+=("$lib/resources/adb-tools/adb")
+fi
 for relative in "${binaries[@]}"; do
   [[ -f "$staged/$relative" && ! -L "$staged/$relative" ]] || fail "Missing staged regular binary: $relative"
   installed="$prefix/$relative"
@@ -38,7 +54,7 @@ for relative in "${binaries[@]}"; do
   [[ -x "$installed" ]] || fail "Installed binary is not executable: $relative"
 done
 
-for binary in aps-app aps-memory-worker; do
+for binary in "${user_binaries[@]}"; do
   target="../lib/aps-desktop/$binary"
   for root in "$staged" "$prefix"; do
     link="$root/usr/bin/$binary"
@@ -111,5 +127,13 @@ done
 
 if ! timeout --kill-after=5s 15s "$tool" --version; then
   fail "Installed Trace Processor --version failed or timed out: $tool"
+fi
+if [[ "$has_bundled_adb" -eq 1 ]]; then
+  adb_manifest="$prefix/$lib/resources/adb-tools/manifest.properties"
+  [[ -f "$adb_manifest" && ! -L "$adb_manifest" ]] || fail "Missing installed ADB manifest: $adb_manifest"
+  if ! adb_out="$(timeout --kill-after=5s 15s "$adb_tool" version 2>&1)" || [[ "$adb_out" != *"Android Debug Bridge version"* ]]; then
+    printf '%s\n' "$adb_out" >&2
+    fail "Installed bundled ADB version failed or timed out: $adb_tool"
+  fi
 fi
 printf 'Verified %s installed payload files, app/worker symlinks, Trace Processor pin/version, and ELF dependencies. No GUI launched.\n' "$count"

@@ -69,7 +69,7 @@ pub(crate) fn has_packet(bytes: &[u8]) -> bool {
     packet(bytes).is_some()
 }
 
-fn processor_path() -> Result<PathBuf, String> {
+fn locate_processor(cancel: &CancellationToken) -> Result<TraceProcessor, String> {
     if let Some(value) = std::env::var_os("APS_TRACE_PROCESSOR") {
         let path = PathBuf::from(value);
         if !path.is_absolute() {
@@ -78,14 +78,34 @@ fn processor_path() -> Result<PathBuf, String> {
                     .into(),
             );
         }
-        return Ok(path);
+        return TraceProcessor::from_verified_path(&path, cancel)
+            .map_err(|e| format!("E_TRACE_TOOL: {e}"));
     }
-    Ok(std::env::current_exe()
-        .map_err(|_| "E_TRACE_TOOL")?
-        .with_file_name(format!(
+    let exe = std::env::current_exe().map_err(|_| "E_TRACE_TOOL".to_string())?;
+    if let Some(dir) = exe.parent() {
+        let resources = dir.join("resources");
+        if resources.join("perfetto-tools").exists() {
+            return TraceProcessor::from_packaged_resources(&resources, cancel)
+                .map_err(|e| format!("E_TRACE_TOOL: {e}"));
+        }
+        let sibling = dir.join(format!(
             "trace_processor_shell{}",
             std::env::consts::EXE_SUFFIX
-        )))
+        ));
+        if sibling.is_file() {
+            return TraceProcessor::from_verified_path(&sibling, cancel)
+                .map_err(|e| format!("E_TRACE_TOOL: {e}"));
+        }
+    }
+    #[cfg(debug_assertions)]
+    if let Some(repo_root) = Path::new(env!("CARGO_MANIFEST_DIR")).ancestors().nth(3) {
+        let dev_tool = repo_root.join("build/perfetto-tools");
+        if dev_tool.exists() {
+            return TraceProcessor::from_repository(repo_root, cancel)
+                .map_err(|e| format!("E_TRACE_TOOL: {e}"));
+        }
+    }
+    Err("E_TRACE_TOOL: pinned trace_processor_shell not found in packaged resources or APS_TRACE_PROCESSOR".into())
 }
 
 fn numeric<T: std::str::FromStr>(cell: Option<&String>) -> Result<Option<T>, String> {
@@ -98,8 +118,7 @@ fn numeric<T: std::str::FromStr>(cell: Option<&String>) -> Result<Option<T>, Str
 
 pub fn analyze(path: &Path, digest: &str) -> Result<Value, String> {
     let cancel = CancellationToken::new();
-    let tool = TraceProcessor::from_verified_path(&processor_path()?, &cancel)
-        .map_err(|e| format!("E_TRACE_TOOL: {e}"))?;
+    let tool = locate_processor(&cancel)?;
     let version = tool.version();
     let checksum = tool.sha256().to_hex();
     let session =

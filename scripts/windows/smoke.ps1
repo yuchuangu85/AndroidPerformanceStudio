@@ -42,7 +42,17 @@ function Invoke-Msi {
 }
 
 function Assert-InstalledPayload {
-    $files = @(Get-Item -LiteralPath (Join-Path $payload 'aps-app.exe'), (Join-Path $payload 'aps-memory-worker.exe')) +
+    $exeNames = @(
+        'aps-app.exe',
+        'aps-memory-worker.exe',
+        'aps-mcp.exe',
+        'aps.exe',
+        'aps-orchestrator-mcp.exe',
+        'aps-benchmark.exe',
+        'aps-cpu-mcp.exe',
+        'aps-frame-mcp.exe'
+    )
+    $files = @($exeNames | ForEach-Object { Get-Item -LiteralPath (Join-Path $payload $_) }) +
         @(Get-ChildItem -LiteralPath (Join-Path $payload 'resources') -Recurse -File)
     foreach ($source in $files) {
         $relative = [IO.Path]::GetRelativePath($payload, $source.FullName)

@@ -69,7 +69,7 @@ jobs:
         run: |
           sudo apt-get update
           sudo apt-get install -y --no-install-recommends \
-            rpm cpio dpkg-dev binutils file pkg-config libfontconfig1-dev libfreetype-dev \
+            rpm cpio dpkg-dev binutils file pkg-config adb patchelf libfontconfig1-dev libfreetype-dev \
             libxkbcommon-dev libxkbcommon-x11-dev libwayland-dev \
             libx11-xcb-dev libxcb1-dev libxcb-randr0-dev libxcb-shape0-dev \
             libxcb-xfixes0-dev libvulkan-dev
@@ -77,7 +77,13 @@ jobs:
         run: python3 -B -m unittest discover -s scripts/tests -p 'test_linux_*.py' -v
       - name: Build binaries
         working-directory: rust-desktop
-        run: cargo build --locked --release --target ${{ matrix.target }} -p aps-app -p aps-memory
+        run: cargo build --locked --release --target ${{ matrix.target }} -p aps-app -p aps-memory -p aps-cli -p aps-benchmark -p aps-cpu -p aps-frame-mcp
+      - name: Prepare application-managed ADB
+        run: |
+          set -euo pipefail
+          host_arch=arm64
+          if [[ "${{ matrix.deb_arch }}" == amd64 ]]; then host_arch=x64; fi
+          python3 scripts/install-adb-tools.py --host "linux-${host_arch}" --output-dir dist/adb-tools
       - name: Download bundled Firefox Profiler
         uses: actions/download-artifact@v4
         with:
@@ -97,18 +103,22 @@ jobs:
           version="${version%-rebuild.*}"
           root="$PWD/dist/aps-desktop-${RELEASE_TAG}-linux-${DEB_ARCH}"
           libdir="$root/usr/lib/aps-desktop"
+          rust_bins=(aps-app aps-memory-worker aps-mcp aps aps-orchestrator-mcp aps-benchmark aps-cpu-mcp aps-frame-mcp)
           mkdir -p "$libdir" "$root/usr/bin" "$root/usr/share/applications" "$root/usr/share/icons/hicolor/1024x1024/apps" "$PWD/dist/rpm/BUILD" "$PWD/dist/rpm/RPMS" "$PWD/dist/rpm/SOURCES" "$PWD/dist/rpm/SPECS" "$PWD/dist/rpm/SRPMS"
-          cp "rust-desktop/target/${TARGET}/release/aps-app" "$libdir/aps-app"
-          cp "rust-desktop/target/${TARGET}/release/aps-memory-worker" "$libdir/aps-memory-worker"
-          chmod 0755 "$libdir/aps-app" "$libdir/aps-memory-worker"
-          # The app resolves packaged tools next to its executable, so both
+          for binary in "${rust_bins[@]}"; do
+            cp "rust-desktop/target/${TARGET}/release/$binary" "$libdir/$binary"
+            chmod 0755 "$libdir/$binary"
+            ln -s "../lib/aps-desktop/$binary" "$root/usr/bin/$binary"
+          done
+          # The app and CLI resolve packaged tools next to their executable, so all
           # binaries live in /usr/lib/aps-desktop and /usr/bin only links to them.
           PERFETTO_TOOLS_DIR="$libdir/resources/perfetto-tools" bash scripts/install-trace-processor.sh
           chmod 0755 "$libdir/resources/perfetto-tools/trace_processor_shell"
+          cp -R dist/adb-tools "$libdir/resources/"
+          chmod 0755 "$libdir/resources/adb-tools/adb"
+          test -s "$libdir/resources/adb-tools/manifest.properties"
           cp -R dist/firefox-profiler "$libdir/resources/"
           test -s "$libdir/resources/firefox-profiler/index.html"
-          ln -s ../lib/aps-desktop/aps-app "$root/usr/bin/aps-app"
-          ln -s ../lib/aps-desktop/aps-memory-worker "$root/usr/bin/aps-memory-worker"
           cp rust-desktop/crates/aps-app/assets/icons/linux/app-icon.png "$root/usr/share/icons/hicolor/1024x1024/apps/com.androidperformancestudio.rust.png"
           cat > "$root/usr/share/applications/com.androidperformancestudio.rust.desktop" <<EOF
           [Desktop Entry]
@@ -126,7 +136,7 @@ jobs:
           dependency_root="$PWD/dist/deb-dependencies"
           mkdir -p "$dependency_root/debian"
           printf 'Source: aps-desktop\n\nPackage: aps-desktop\nArchitecture: any\nDescription: Android Performance Studio\n' > "$dependency_root/debian/control"
-          dependency_output="$(cd "$dependency_root" && dpkg-shlibdeps -O "$libdir/aps-app" "$libdir/aps-memory-worker" "$libdir/resources/perfetto-tools/trace_processor_shell")"
+          dependency_output="$(cd "$dependency_root" && dpkg-shlibdeps -O "$libdir/aps-app" "$libdir/aps-memory-worker" "$libdir/aps-mcp" "$libdir/aps" "$libdir/aps-orchestrator-mcp" "$libdir/aps-benchmark" "$libdir/aps-cpu-mcp" "$libdir/aps-frame-mcp" "$libdir/resources/perfetto-tools/trace_processor_shell")"
           [[ "$dependency_output" == shlibs:Depends=* ]]
           shlib_dependencies="${dependency_output#shlibs:Depends=}"
           test -n "$shlib_dependencies"
@@ -141,9 +151,11 @@ jobs:
           Description: Android Performance Studio Rust desktop application
           EOF
           dpkg-deb --build --root-owner-group "$root" "dist/aps-desktop-${RELEASE_TAG}-linux-${DEB_ARCH}.deb"
-          cp "$libdir/aps-app" "dist/rpm/SOURCES/aps-app"
-          cp "$libdir/aps-memory-worker" "dist/rpm/SOURCES/aps-memory-worker"
+          for binary in "${rust_bins[@]}"; do
+            cp "$libdir/$binary" "dist/rpm/SOURCES/$binary"
+          done
           cp "$libdir/resources/perfetto-tools/trace_processor_shell" "dist/rpm/SOURCES/trace_processor_shell"
+          cp -R "$libdir/resources/adb-tools" "dist/rpm/SOURCES/adb-tools"
           cp -R "$libdir/resources/firefox-profiler" "dist/rpm/SOURCES/firefox-profiler"
           cp "$root/usr/share/icons/hicolor/1024x1024/apps/com.androidperformancestudio.rust.png" dist/rpm/SOURCES/app-icon.png
           cp "$root/usr/share/applications/com.androidperformancestudio.rust.desktop" dist/rpm/SOURCES/aps.desktop
@@ -151,6 +163,8 @@ jobs:
           # Preserve the pinned tool and prebuilt Rust executable bytes.
           # Keep RPM's other postprocessing and automatic dependency checks.
           %global __strip /bin/true
+          %global __provides_exclude_from ^/usr/lib/aps-desktop/resources/adb-tools/.*$
+          %global __requires_exclude_from ^/usr/lib/aps-desktop/resources/adb-tools/.*$
           Name: aps-desktop
           Version: ${version}
           Release: 1
@@ -162,24 +176,32 @@ jobs:
           Android Performance Studio Rust desktop application.
           %install
           mkdir -p %{buildroot}/usr/lib/aps-desktop/resources/perfetto-tools %{buildroot}/usr/bin %{buildroot}/usr/share/applications %{buildroot}/usr/share/icons/hicolor/1024x1024/apps
-          install -m 0755 %{_sourcedir}/aps-app %{buildroot}/usr/lib/aps-desktop/aps-app
-          install -m 0755 %{_sourcedir}/aps-memory-worker %{buildroot}/usr/lib/aps-desktop/aps-memory-worker
+          for binary in aps-app aps-memory-worker aps-mcp aps aps-orchestrator-mcp aps-benchmark aps-cpu-mcp aps-frame-mcp; do
+            install -m 0755 "%{_sourcedir}/$binary" "%{buildroot}/usr/lib/aps-desktop/$binary"
+            ln -s "../lib/aps-desktop/$binary" "%{buildroot}/usr/bin/$binary"
+          done
           install -m 0755 %{_sourcedir}/trace_processor_shell %{buildroot}/usr/lib/aps-desktop/resources/perfetto-tools/trace_processor_shell
+          cp -R %{_sourcedir}/adb-tools %{buildroot}/usr/lib/aps-desktop/resources/
+          chmod 0755 %{buildroot}/usr/lib/aps-desktop/resources/adb-tools/adb
           cp -R %{_sourcedir}/firefox-profiler %{buildroot}/usr/lib/aps-desktop/resources/
-          ln -s ../lib/aps-desktop/aps-app %{buildroot}/usr/bin/aps-app
-          ln -s ../lib/aps-desktop/aps-memory-worker %{buildroot}/usr/bin/aps-memory-worker
           install -m 0644 %{_sourcedir}/aps.desktop %{buildroot}/usr/share/applications/com.androidperformancestudio.rust.desktop
           install -m 0644 %{_sourcedir}/app-icon.png %{buildroot}/usr/share/icons/hicolor/1024x1024/apps/com.androidperformancestudio.rust.png
           %files
           /usr/bin/aps-app
           /usr/bin/aps-memory-worker
+          /usr/bin/aps-mcp
+          /usr/bin/aps
+          /usr/bin/aps-orchestrator-mcp
+          /usr/bin/aps-benchmark
+          /usr/bin/aps-cpu-mcp
+          /usr/bin/aps-frame-mcp
           /usr/lib/aps-desktop
           /usr/share/applications/com.androidperformancestudio.rust.desktop
           /usr/share/icons/hicolor/1024x1024/apps/com.androidperformancestudio.rust.png
           EOF
           rpmbuild --define "_topdir $PWD/dist/rpm" -bb dist/rpm/SPECS/aps-desktop.spec
           cp "dist/rpm/RPMS/${RPM_ARCH}/"*.rpm "dist/aps-desktop-${RELEASE_TAG}-linux-${RPM_ARCH}.rpm"
-          readelf --version-info "$libdir/aps-app" "$libdir/aps-memory-worker" "$libdir/resources/perfetto-tools/trace_processor_shell" > "dist/linux-abi-${DEB_ARCH}.log"
+          readelf --version-info "$libdir/aps-app" "$libdir/aps-memory-worker" "$libdir/aps-mcp" "$libdir/aps" "$libdir/aps-orchestrator-mcp" "$libdir/aps-benchmark" "$libdir/aps-cpu-mcp" "$libdir/aps-frame-mcp" "$libdir/resources/perfetto-tools/trace_processor_shell" "$libdir/resources/adb-tools/adb" > "dist/linux-abi-${DEB_ARCH}.log"
           rpm -qp --requires "dist/aps-desktop-${RELEASE_TAG}-linux-${RPM_ARCH}.rpm" > "dist/linux-rpm-requires-${DEB_ARCH}.log"
       - name: Verify installed Linux packages as an ordinary user
         timeout-minutes: 15
@@ -201,8 +223,9 @@ jobs:
           sudo apt-get remove -y aps-desktop
           trap - EXIT
           test ! -e /usr/lib/aps-desktop
-          test ! -L /usr/bin/aps-app
-          test ! -L /usr/bin/aps-memory-worker
+          for binary in aps-app aps-memory-worker aps-mcp aps aps-orchestrator-mcp aps-benchmark aps-cpu-mcp aps-frame-mcp; do
+            test ! -L "/usr/bin/$binary"
+          done
           # Resolve RPM dependencies in a real RPM distribution, not an Ubuntu
           # rpm database with dependency checks bypassed. No GPU/GUI claim.
           docker run --rm --mount "type=bind,src=$PWD,dst=/workspace,readonly" -w /workspace registry.fedoraproject.org/fedora:44 \
@@ -212,8 +235,9 @@ jobs:
               runuser -u aps-smoke -- bash scripts/linux/verify-installed.sh "$2" / "$3"
               dnf remove -y aps-desktop
               test ! -e /usr/lib/aps-desktop
-              test ! -L /usr/bin/aps-app
-              test ! -L /usr/bin/aps-memory-worker
+              for binary in aps-app aps-memory-worker aps-mcp aps aps-orchestrator-mcp aps-benchmark aps-cpu-mcp aps-frame-mcp; do
+                test ! -L "/usr/bin/$binary"
+              done
             ' bash "/workspace/dist/$(basename "$rpm")" "/workspace/dist/$(basename "$root")" "$checksum" \
             2>&1 | tee "dist/linux-rpm-smoke-${DEB_ARCH}.log"
       - name: Upload Linux packaging evidence
@@ -267,9 +291,24 @@ jobs:
           # instead of allowing a mutable checksum file beside the executable.
           checksum="$(shasum -a 256 "$tool")"
           printf 'APS_MACOS_PACKAGED_TRACE_PROCESSOR_SHA256=%s\n' "${checksum%% *}" >> "$GITHUB_ENV"
+      - name: Prepare application-managed macOS ADB
+        run: |
+          set -euo pipefail
+          host_arch=arm64
+          if [[ "${{ matrix.arch }}" == x86_64 ]]; then host_arch=x64; fi
+          bundle="$PWD/dist/Android Performance Studio.app/Contents/MacOS/resources/adb-tools"
+          python3 scripts/install-adb-tools.py --host "macos-${host_arch}" --output-dir "$bundle"
+          adb_bin="$bundle/adb"
+          old_hash="$(shasum -a 256 "$adb_bin" | awk '{print $1}')"
+          codesign --force --timestamp=none --sign - "$adb_bin"
+          codesign --verify --strict "$adb_bin"
+          new_hash="$(shasum -a 256 "$adb_bin" | awk '{print $1}')"
+          python3 -c 'import pathlib,sys; p=pathlib.Path(sys.argv[1]); t=p.read_text("ascii"); assert sys.argv[2] in t; p.write_text(t.replace(sys.argv[2], sys.argv[3]), "ascii")' "$bundle/manifest.properties" "$old_hash" "$new_hash"
+          python3 scripts/prepare-adb-tools.py --verify-only --host "macos-${host_arch}" --output-dir "$bundle"
+          printf 'APS_MACOS_PACKAGED_ADB_SHA256=%s\n' "$new_hash" >> "$GITHUB_ENV"
       - name: Build binaries
         working-directory: rust-desktop
-        run: cargo build --locked --release --target ${{ matrix.target }} -p aps-app -p aps-memory
+        run: cargo build --locked --release --target ${{ matrix.target }} -p aps-app -p aps-memory -p aps-cli -p aps-benchmark -p aps-cpu -p aps-frame-mcp
       - name: Download bundled Firefox Profiler
         uses: actions/download-artifact@v4
         with:
@@ -288,25 +327,30 @@ jobs:
           app="dist/Android Performance Studio.app"
           mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources"
           cp "rust-desktop/target/${TARGET}/release/aps-app" "$app/Contents/MacOS/aps-app"
-          cp "rust-desktop/target/${TARGET}/release/aps-memory-worker" "$app/Contents/MacOS/aps-memory-worker"
+          chmod 0755 "$app/Contents/MacOS/aps-app"
+          for companion in aps-memory-worker aps-mcp aps aps-orchestrator-mcp aps-benchmark aps-cpu-mcp aps-frame-mcp; do
+            cp "rust-desktop/target/${TARGET}/release/$companion" "$app/Contents/MacOS/$companion"
+            chmod 0755 "$app/Contents/MacOS/$companion"
+          done
           cp rust-desktop/crates/aps-app/Info.plist "$app/Contents/Info.plist"
           cp rust-desktop/crates/aps-app/assets/icons/macos/app-icon.icns "$app/Contents/Resources/app-icon.icns"
           test -s "$app/Contents/Resources/firefox-profiler/index.html"
-          chmod 0755 "$app/Contents/MacOS/aps-app" "$app/Contents/MacOS/aps-memory-worker"
           # Ad-hoc sign the remaining nested code and the bundle last. Do not
-          # re-sign Trace Processor: its bytes are pinned in the app. Signing the main
-          # executable by path is not used: on an intel host codesign treats that
-          # path as the bundle entry point and fails while any nested binary is
-          # still unsigned. An unsigned bundle is reported as damaged and System
-          # Settings offers no "Open Anyway"; an ad-hoc signature makes Gatekeeper
-          # offer that choice. Real distribution still needs Developer ID signing
-          # and notarization.
-          codesign --force --timestamp=none --sign - "$app/Contents/MacOS/aps-memory-worker"
+          # re-sign Trace Processor or ADB: their signed bytes are pinned in the app.
+          # Signing the main executable by path is not used: on an intel host codesign
+          # treats that path as the bundle entry point and fails while any nested binary
+          # is still unsigned.
+          for companion in aps-memory-worker aps-mcp aps aps-orchestrator-mcp aps-benchmark aps-cpu-mcp aps-frame-mcp; do
+            codesign --force --timestamp=none --sign - "$app/Contents/MacOS/$companion"
+          done
           codesign --force --timestamp=none --sign - "$app"
           codesign --verify --deep --strict --verbose=2 "$app"
           APS_TEST_PACKAGED_PERFETTO_RESOURCES="$PWD/$app/Contents/MacOS/resources" \
             cargo test --locked --release --target "$TARGET" --manifest-path rust-desktop/Cargo.toml \
             -p aps-perfetto --test pinned_tool signed_packaged_tool_opens_a_trace_and_rejects_modified_bytes -- --exact
+          APS_TEST_PACKAGED_ADB_RESOURCES="$PWD/$app/Contents/MacOS/resources" \
+            cargo test --locked --release --target "$TARGET" --manifest-path rust-desktop/Cargo.toml \
+            -p aps-adb --test locator packaged_adb_resources_verify_when_requested_by_packaging_harness -- --exact
           bash scripts/package-macos-dmg.sh "$app" "dist/aps-desktop-${RELEASE_TAG}-macos-${ARCH}.dmg"
           pkgbuild --component "$app" --install-location /Applications --version "$version" "dist/aps-desktop-${RELEASE_TAG}-macos-${ARCH}.pkg"
       - name: Upload macOS packages
@@ -346,11 +390,16 @@ jobs:
         run: |
           # Cargo prioritizes these over target-specific flags, even when empty.
           Remove-Item Env:RUSTFLAGS, Env:CARGO_ENCODED_RUSTFLAGS -ErrorAction SilentlyContinue
-          cargo build --locked --release --target x86_64-pc-windows-msvc -p aps-app -p aps-memory
+          cargo build --locked --release --target x86_64-pc-windows-msvc -p aps-app -p aps-memory -p aps-cli -p aps-benchmark -p aps-cpu -p aps-frame-mcp
           if ($LASTEXITCODE -ne 0) { throw "Windows build failed: $LASTEXITCODE" }
       - name: Package Trace Processor
         shell: bash
         run: PERFETTO_TOOLS_DIR="$PWD/dist/resources/perfetto-tools" bash scripts/install-trace-processor.sh
+      - name: Package application-managed ADB
+        shell: pwsh
+        run: |
+          python scripts/install-adb-tools.py --host windows-x64 --output-dir dist/resources/adb-tools
+          if ($LASTEXITCODE -ne 0) { throw "Windows ADB preparation failed: $LASTEXITCODE" }
       - name: Download bundled Firefox Profiler
         uses: actions/download-artifact@v4
         with:
@@ -406,10 +455,16 @@ jobs:
           GH_REPO: ${{ github.repository }}
           RELEASE_TAG: ${{ github.ref_name }}
         run: |
+          set -euo pipefail
+          (
+            cd release-assets
+            rm -f SHA256SUMS.txt
+            sha256sum * > SHA256SUMS.txt
+          )
           version="${RELEASE_TAG#aps-desktop-v}"
           version="${version#rust-desktop-v}"; version="${version#v}"
           version="${version%-rebuild.*}"
-          title="AndroidPerfermanceStudio ${version}"
+          title="Android Performance Studio ${version}"
           if gh release view "${RELEASE_TAG}" >/dev/null 2>&1; then
             # Re-running a tag refreshes the packaged assets and keeps the
             # product-style release title instead of failing on the existing

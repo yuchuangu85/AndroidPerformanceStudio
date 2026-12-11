@@ -50,10 +50,34 @@
       <Component Id="WorkerComponent" Guid="*" Win64="yes">
         <File Id="WorkerFile" Source="$(var.PayloadSource)\aps-memory-worker.exe" KeyPath="yes" />
       </Component>
+      <Component Id="McpComponent" Guid="*" Win64="yes">
+        <File Id="McpFile" Source="$(var.PayloadSource)\aps-mcp.exe" KeyPath="yes" />
+      </Component>
+      <Component Id="CliComponent" Guid="*" Win64="yes">
+        <File Id="CliFile" Source="$(var.PayloadSource)\aps.exe" KeyPath="yes" />
+      </Component>
+      <Component Id="OrchestratorMcpComponent" Guid="*" Win64="yes">
+        <File Id="OrchestratorMcpFile" Source="$(var.PayloadSource)\aps-orchestrator-mcp.exe" KeyPath="yes" />
+      </Component>
+      <Component Id="BenchmarkComponent" Guid="*" Win64="yes">
+        <File Id="BenchmarkFile" Source="$(var.PayloadSource)\aps-benchmark.exe" KeyPath="yes" />
+      </Component>
+      <Component Id="CpuMcpComponent" Guid="*" Win64="yes">
+        <File Id="CpuMcpFile" Source="$(var.PayloadSource)\aps-cpu-mcp.exe" KeyPath="yes" />
+      </Component>
+      <Component Id="FrameMcpComponent" Guid="*" Win64="yes">
+        <File Id="FrameMcpFile" Source="$(var.PayloadSource)\aps-frame-mcp.exe" KeyPath="yes" />
+      </Component>
     </DirectoryRef>
     <Feature Id="MainFeature" Title="Android Performance Studio" Level="1" Absent="disallow">
       <ComponentRef Id="AppComponent" />
       <ComponentRef Id="WorkerComponent" />
+      <ComponentRef Id="McpComponent" />
+      <ComponentRef Id="CliComponent" />
+      <ComponentRef Id="OrchestratorMcpComponent" />
+      <ComponentRef Id="BenchmarkComponent" />
+      <ComponentRef Id="CpuMcpComponent" />
+      <ComponentRef Id="FrameMcpComponent" />
       <ComponentGroupRef Id="BundledResources" />
     </Feature>
   </Product>

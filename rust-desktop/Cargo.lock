@@ -192,6 +192,7 @@ name = "aps-adb"
 version = "0.8.5"
 dependencies = [
  "aps-platform",
+ "aps-primitives",
 ]
 
 [[package]]

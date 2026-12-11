@@ -34,7 +34,17 @@ class LinuxPackagingTest(unittest.TestCase):
         self.assertIn("dpkg-dev", self.linux)
         self.assertIn("dpkg-shlibdeps -O", self.linux)
         scan = self.linux.split("dpkg-shlibdeps -O", 1)[1].split(")", 1)[0]
-        for binary in ("aps-app", "aps-memory-worker", "resources/perfetto-tools/trace_processor_shell"):
+        for binary in (
+            "aps-app",
+            "aps-memory-worker",
+            "aps-mcp",
+            "aps",
+            "aps-orchestrator-mcp",
+            "aps-benchmark",
+            "aps-cpu-mcp",
+            "aps-frame-mcp",
+            "resources/perfetto-tools/trace_processor_shell",
+        ):
             self.assertIn(f'"$libdir/{binary}"', scan)
         control = self.linux.split('cat > "$root/DEBIAN/control" <<EOF', 1)[1].split("EOF", 1)[0]
         self.assertIn("Depends: ${shlib_dependencies}", control)
@@ -109,8 +119,24 @@ class NativeLinuxPackagingTest(unittest.TestCase):
             target = "fixture-linux-gnu"
             release = root / "rust-desktop/target" / target / "release"
             release.mkdir(parents=True)
-            for binary in ("aps-app", "aps-memory-worker"):
+            for binary in (
+                "aps-app",
+                "aps-memory-worker",
+                "aps-mcp",
+                "aps",
+                "aps-orchestrator-mcp",
+                "aps-benchmark",
+                "aps-cpu-mcp",
+                "aps-frame-mcp",
+            ):
                 shutil.copy2(sample, release / binary)
+            adb_source = root / "adb.c"
+            adb_source.write_text('#include <stdio.h>\nint main(void) { puts("Android Debug Bridge version 1.0.41"); return 0; }\n')
+            adb_dir = root / "dist/adb-tools"
+            adb_dir.mkdir(parents=True)
+            self.command(["cc", str(adb_source), "-o", str(adb_dir / "adb")])
+            (adb_dir / "NOTICE.txt").write_text("Apache-2.0\n")
+            (adb_dir / "manifest.properties").write_text("schemaVersion=1\nversion=37.0.1\n")
             profiler = root / "dist/firefox-profiler"
             profiler.mkdir(parents=True)
             (profiler / "index.html").write_text("<html>fixture</html>")

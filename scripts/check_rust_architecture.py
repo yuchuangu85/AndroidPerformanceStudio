@@ -13,7 +13,7 @@ NORMAL = {
     'cli': 'adb ai analysis battery benchmark capture contracts cpu har-engine json layout-inspector '
            'memory method-recording perfetto platform startup',
     'analysis': 'contracts frame json',
-    'adb': 'platform', 'ai': 'contracts json platform', 'battery': 'adb json platform',
+    'adb': 'platform primitives', 'ai': 'contracts json platform', 'battery': 'adb json platform',
     'benchmark': 'contracts json', 'capture': 'adb contracts platform', 'contracts': 'primitives',
     'cpu': 'simpleperf-engine json contracts', 'frame': '', 'frame-mcp': 'analysis contracts frame json',
     'gpu': 'adb contracts json perfetto platform',
